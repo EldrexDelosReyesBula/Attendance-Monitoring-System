@@ -31,7 +31,7 @@ environment variables and must never be committed.
 - `PATCH /api/admin/events` persists event lifecycle changes through Firebase Admin.
 - `POST /api/notifications` proxies the caller's approved OnePass bearer token to the Notification API; it does not bypass notification scope or recipient preferences.
 - `GET /api/operator-access` checks event-scoped operator permissions against OnePass at request time.
-- Automated event and check-in notifications use the server-only `ONEPASS_NOTIFICATION_TOKEN`, are idempotent in `notification_dispatches`, and are retried by the Vercel cron route every five minutes.
+- Automated event and check-in notifications use the server-only `ONEPASS_SERVICE_TOKEN` (`op_srv_...`) generated for the attendance application in the OnePass Developer Console. The dispatcher is idempotent in `notification_dispatches`, and failed sends are retried by the Vercel cron route every five minutes.
 - Firestore browser access is denied by `firestore.rules`; privileged access is server-only.
 - `src/lib/server/onepass-auth.ts` verifies OIDC tokens against the configured OnePass JWKS endpoint and fails closed when configuration is missing.
 - `src/lib/server/firebase-admin.ts` is server-only and never imports Admin credentials into browser bundles.
@@ -50,6 +50,11 @@ ONEPASS_OIDC_JWKS_URL=https://onepass-gdbe.onrender.com/.well-known/jwks.json
 ONEPASS_OIDC_AUTHORIZE_URL=https://onepass-gdbe.onrender.com/oauth/authorize
 ONEPASS_OIDC_TOKEN_URL=https://onepass-gdbe.onrender.com/oauth/token
 ONEPASS_REDIRECT_URI=https://ics-attendance.vercel.app/auth/callback
+ONEPASS_SERVICE_TOKEN=op_srv_...
+ONEPASS_NOTIFICATION_SOURCE_APP=ICS Attendance
+CRON_SECRET=<generate-a-long-random-value>
 ```
 
 Never place `ONEPASS_OIDC_CLIENT_SECRET`, Firebase Admin credentials, or bearer tokens in `NEXT_PUBLIC_*` variables or browser code. Rotate any secret that has been shared outside the deployment secret store before testing.
+
+`ONEPASS_SERVICE_TOKEN` is generated from the attendance application’s service-token action in the OnePass Developer Console. The application must be active or approved and include the `notification.send` allowed scope. `CRON_SECRET` is not a OnePass credential: it is a separate random secret used only to authenticate Vercel’s scheduled request to `/api/cron/notifications`.

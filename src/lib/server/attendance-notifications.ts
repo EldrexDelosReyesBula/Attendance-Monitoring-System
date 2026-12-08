@@ -13,7 +13,10 @@ type NotificationInput = {
 type DispatchResult = "sent" | "already_sent" | "not_configured" | "failed";
 
 export async function dispatchAttendanceNotification(input: NotificationInput): Promise<DispatchResult> {
-  const token = process.env.ONEPASS_NOTIFICATION_TOKEN;
+  // Service tokens are generated once per OnePass application and are safe for
+  // server-to-server automation. Keep the legacy name as a temporary fallback
+  // so existing deployments can rotate without a code-breaking change.
+  const token = process.env.ONEPASS_SERVICE_TOKEN ?? process.env.ONEPASS_NOTIFICATION_TOKEN;
   const issuer = process.env.ONEPASS_OIDC_ISSUER;
   if (!token || !issuer) return "not_configured";
 
