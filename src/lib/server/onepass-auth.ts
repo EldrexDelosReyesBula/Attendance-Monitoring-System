@@ -1,6 +1,6 @@
 import "server-only";
 
-import { createRemoteJWKSet, jwtVerify, type JWTPayload } from "jose";
+import type { JWTPayload } from "jose";
 
 export type OnePassClaims = JWTPayload & {
   role?: string;
@@ -10,13 +10,15 @@ export type OnePassClaims = JWTPayload & {
 
 export async function verifyOnePassToken(token: string): Promise<OnePassClaims> {
   const issuer = process.env.ONEPASS_OIDC_ISSUER;
-  const jwksUrl = process.env.ONEPASS_OIDC_JWKS_URL;
-  const audience = process.env.ONEPASS_OIDC_CLIENT_ID;
-  if (!issuer || !jwksUrl || !audience) throw new Error("OnePass OAuth is not configured");
+  if (!issuer) throw new Error("OnePass OAuth is not configured");
 
-  const jwks = createRemoteJWKSet(new URL(jwksUrl));
-  const { payload } = await jwtVerify(token, jwks, { issuer, audience });
-  return payload as OnePassClaims;
+  const response = await fetch(`${issuer}/oauth/userinfo`, {
+    headers: { authorization: `Bearer ${token}`, accept: "application/json" },
+    cache: "no-store",
+  });
+  if (!response.ok) throw new Error("OnePass access token is invalid or expired");
+
+  return await response.json() as OnePassClaims;
 }
 
 export async function requireAdmin(token: string | null): Promise<OnePassClaims> {
@@ -31,9 +33,19 @@ export async function requireOperator(token: string | null, eventId: string): Pr
   if (!token) throw new Error("OnePass operator token is required");
   const claims = await verifyOnePassToken(token);
   const roles = [claims.role, ...(claims.roles ?? []), ...(claims.scoped_roles ?? [])].filter(Boolean);
-  const scopes = claims.scoped_roles ?? [];
-  if (!roles.includes("admin") && !scopes.includes(`attendance:operator:${eventId}`)) {
+  if (roles.includes("admin")) return claims;
+
+  const issuer = process.env.ONEPASS_OIDC_ISSUER;
+  if (!issuer) throw new Error("OnePass OAuth is not configured");
+  const query = new URLSearchParams({ resource_type: "event", resource_id: eventId });
+  const response = await fetch(`${issuer}/api/v1/operator-access?${query}`, {
+    headers: { authorization: `Bearer ${token}`, accept: "application/json" },
+    cache: "no-store",
+  });
+  const access = await response.json().catch(() => ({})) as { active?: boolean; permissions?: string[] };
+  if (!response.ok || !access.active || !(access.permissions ?? []).some((permission) => ["scan", "manage_checkins"].includes(permission))) {
     throw new Error("Operator access is not assigned for this event");
   }
+
   return claims;
 }
