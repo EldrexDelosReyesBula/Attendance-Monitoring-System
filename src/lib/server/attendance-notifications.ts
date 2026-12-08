@@ -12,13 +12,57 @@ type NotificationInput = {
 
 type DispatchResult = "sent" | "already_sent" | "not_configured" | "failed";
 
-export async function dispatchAttendanceNotification(input: NotificationInput): Promise<DispatchResult> {
-  // Service tokens are generated once per OnePass application and are safe for
-  // server-to-server automation. Keep the legacy name as a temporary fallback
-  // so existing deployments can rotate without a code-breaking change.
-  const token = process.env.ONEPASS_SERVICE_TOKEN ?? process.env.ONEPASS_NOTIFICATION_TOKEN;
+let cachedAccessToken: { value: string; expiresAt: number } | null = null;
+
+async function getNotificationAccessToken(): Promise<string | null> {
   const issuer = process.env.ONEPASS_OIDC_ISSUER;
-  if (!token || !issuer) return "not_configured";
+  const clientId = process.env.ONEPASS_OIDC_CLIENT_ID;
+  const clientSecret = process.env.ONEPASS_OIDC_CLIENT_SECRET;
+  if (!issuer || !clientId || !clientSecret) return null;
+
+  if (cachedAccessToken && cachedAccessToken.expiresAt > Date.now()) {
+    return cachedAccessToken.value;
+  }
+
+  const credentials = Buffer.from(`${clientId}:${clientSecret}`).toString("base64");
+  const response = await fetch(
+    process.env.ONEPASS_OIDC_TOKEN_URL ?? `${issuer}/oauth/token`,
+    {
+      method: "POST",
+      headers: {
+        authorization: `Basic ${credentials}`,
+        "content-type": "application/x-www-form-urlencoded",
+      },
+      body: "grant_type=client_credentials",
+      cache: "no-store",
+    },
+  );
+
+  if (!response.ok) {
+    throw new Error(`OnePass token request failed (${response.status})`);
+  }
+
+  const tokenResponse = await response.json() as {
+    access_token?: string;
+    expires_in?: number;
+  };
+  if (!tokenResponse.access_token) {
+    throw new Error("OnePass token response did not contain an access token");
+  }
+
+  cachedAccessToken = {
+    value: tokenResponse.access_token,
+    expiresAt: Date.now() + Math.max((tokenResponse.expires_in ?? 3600) - 60, 60) * 1000,
+  };
+
+  return cachedAccessToken.value;
+}
+
+export async function dispatchAttendanceNotification(input: NotificationInput): Promise<DispatchResult> {
+  const issuer = process.env.ONEPASS_OIDC_ISSUER;
+  if (!issuer || !process.env.ONEPASS_OIDC_CLIENT_ID || !process.env.ONEPASS_OIDC_CLIENT_SECRET) {
+    return "not_configured";
+  }
 
   const { firestore } = getFirebaseAdmin();
   const reference = firestore.collection("notification_dispatches").doc(input.dispatchId);
@@ -26,6 +70,9 @@ export async function dispatchAttendanceNotification(input: NotificationInput): 
   if (existing.get("sentAt")) return "already_sent";
 
   try {
+    const token = await getNotificationAccessToken();
+    if (!token) return "not_configured";
+
     const response = await fetch(`${issuer}/api/v1/notifications/send`, {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },

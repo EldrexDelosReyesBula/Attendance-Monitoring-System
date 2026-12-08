@@ -10,10 +10,10 @@ export function GET() {
       adminShell: Boolean(process.env.ADMINSHELL_ORIGIN && process.env.ONEPASS_SHELL_SESSION_SECRET),
       qrVerifier: Boolean(process.env.ONEPASS_QR_VERIFIER_URL),
       notificationDispatcher: Boolean(
-        (process.env.ONEPASS_SERVICE_TOKEN || process.env.ONEPASS_NOTIFICATION_TOKEN)
+        process.env.ONEPASS_OIDC_CLIENT_ID
+        && process.env.ONEPASS_OIDC_CLIENT_SECRET
         && process.env.ONEPASS_OIDC_ISSUER,
       ),
-      notificationCron: Boolean(process.env.CRON_SECRET),
     },
   });
 }
