@@ -1,0 +1,11 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // All privileged reads and writes run through the server-only Firebase Admin SDK.
+    // A browser client must never access attendance records directly.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

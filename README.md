@@ -20,7 +20,7 @@ environment variables and must never be committed.
 
 - Next.js App Router and TypeScript scaffolded.
 - Firebase client initialized for project `attendance-9c85e`.
-- Attendance UI is only a development placeholder.
+- Attendance UI loads events from Firebase through authenticated server routes and includes a real phone-camera QR scanner.
 - OnePass OAuth uses Authorization Code + PKCE and accepts the production callback at `/auth/callback`.
 
 ## Server integration boundaries
@@ -28,6 +28,10 @@ environment variables and must never be committed.
 - `GET /api/health` reports whether server integrations are configured without exposing secrets.
 - `GET/POST /api/admin/events` requires an administrator OnePass bearer token and Firebase Admin credentials.
 - `POST /api/checkin` requires an event-scoped OnePass operator token, calls the configured OnePass QR verifier, and uses a Firestore transaction to reject duplicate check-ins.
+- `PATCH /api/admin/events` persists event lifecycle changes through Firebase Admin.
+- `POST /api/notifications` proxies the caller's approved OnePass bearer token to the Notification API; it does not bypass notification scope or recipient preferences.
+- `GET /api/operator-access` checks event-scoped operator permissions against OnePass at request time.
+- Firestore browser access is denied by `firestore.rules`; privileged access is server-only.
 - `src/lib/server/onepass-auth.ts` verifies OIDC tokens against the configured OnePass JWKS endpoint and fails closed when configuration is missing.
 - `src/lib/server/firebase-admin.ts` is server-only and never imports Admin credentials into browser bundles.
 

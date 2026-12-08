@@ -30,7 +30,10 @@ export async function requireAdmin(token: string | null): Promise<OnePassClaims>
 export async function requireOperator(token: string | null, eventId: string): Promise<OnePassClaims> {
   if (!token) throw new Error("OnePass operator token is required");
   const claims = await verifyOnePassToken(token);
+  const roles = [claims.role, ...(claims.roles ?? []), ...(claims.scoped_roles ?? [])].filter(Boolean);
   const scopes = claims.scoped_roles ?? [];
-  if (!scopes.includes(`attendance:operator:${eventId}`)) throw new Error("Operator access is not assigned for this event");
+  if (!roles.includes("admin") && !scopes.includes(`attendance:operator:${eventId}`)) {
+    throw new Error("Operator access is not assigned for this event");
+  }
   return claims;
 }

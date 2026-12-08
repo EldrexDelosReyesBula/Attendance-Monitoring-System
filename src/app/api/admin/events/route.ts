@@ -14,7 +14,11 @@ export async function GET(request: NextRequest) {
     await requireAdmin(bearer(request));
     const { firestore } = getFirebaseAdmin();
     const snapshot = await firestore.collection("events").orderBy("createdAt", "desc").limit(100).get();
-    return NextResponse.json({ events: snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() })) });
+    const events = await Promise.all(snapshot.docs.map(async (doc) => {
+      const attendance = await doc.ref.collection("attendance").get();
+      return { id: doc.id, present: attendance.size, ...doc.data() };
+    }));
+    return NextResponse.json({ events });
   } catch (error) {
     return errorResponse(error);
   }
@@ -41,6 +45,24 @@ export async function POST(request: NextRequest) {
     };
     const reference = await firestore.collection("events").add(event);
     return NextResponse.json({ id: reference.id, ...event }, { status: 201 });
+  } catch (error) {
+    return errorResponse(error);
+  }
+}
+
+export async function PATCH(request: NextRequest) {
+  try {
+    await requireAdmin(bearer(request));
+    const body = (await request.json()) as { id?: string; status?: AttendanceEvent["status"] };
+    const statuses: AttendanceEvent["status"][] = ["DRAFT", "SCHEDULED", "OPEN", "PAUSED", "CLOSED"];
+    if (!body.id || !body.status || !statuses.includes(body.status)) {
+      return NextResponse.json({ error: "invalid_request", message: "id and a valid status are required" }, { status: 422 });
+    }
+
+    const { firestore } = getFirebaseAdmin();
+    const reference = firestore.collection("events").doc(body.id);
+    await reference.update({ status: body.status, updatedAt: new Date().toISOString() });
+    return NextResponse.json({ id: body.id, status: body.status });
   } catch (error) {
     return errorResponse(error);
   }

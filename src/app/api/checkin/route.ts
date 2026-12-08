@@ -22,28 +22,28 @@ export async function POST(request: NextRequest) {
     const verification = await fetch(verifierUrl, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${operatorToken}` },
-      body: JSON.stringify({ qrPayload: body.qrPayload }),
+      body: JSON.stringify({ qr_payload: body.qrPayload, event_id: body.eventId, check_in: true }),
       cache: "no-store",
     });
     if (!verification.ok) return NextResponse.json({ error: "qr_verification_failed", message: "OnePass rejected this QR payload" }, { status: 422 });
-    const verified = (await verification.json()) as { sub?: string; verificationRef?: string };
-    if (!verified.sub) return NextResponse.json({ error: "qr_verification_failed", message: "OnePass returned no member subject" }, { status: 422 });
+    const verified = (await verification.json()) as { verified?: boolean; member_id?: string; verification_id?: string };
+    if (!verified.verified || !verified.member_id) return NextResponse.json({ error: "qr_verification_failed", message: "OnePass could not verify this active member" }, { status: 422 });
 
     const { firestore } = getFirebaseAdmin();
-    const attendanceReference = firestore.doc(`events/${body.eventId}/attendance/${verified.sub}`);
+    const attendanceReference = firestore.doc(`events/${body.eventId}/attendance/${verified.member_id}`);
     await firestore.runTransaction(async (transaction) => {
       const existing = await transaction.get(attendanceReference);
       if (existing.exists) throw new Error("ALREADY_CHECKED_IN");
       transaction.set(attendanceReference, {
-        memberSubject: verified.sub,
+        memberId: verified.member_id,
         method: "QR_SCAN",
         checkedInAt: new Date().toISOString(),
-        verificationRef: verified.verificationRef ?? null,
+        verificationRef: verified.verification_id ?? null,
         operatorSubject: operator.sub,
         geoVerification: body.geoVerification ?? null,
       });
     });
-    return NextResponse.json({ status: "PRESENT", verificationRef: verified.verificationRef ?? null });
+    return NextResponse.json({ status: "PRESENT", verificationRef: verified.verification_id ?? null });
   } catch (error) {
     if (error instanceof Error && error.message === "ALREADY_CHECKED_IN") return NextResponse.json({ error: "already_checked_in", message: "This member is already checked in for the event" }, { status: 409 });
     return errorResponse(error);
