@@ -31,6 +31,7 @@ environment variables and must never be committed.
 - `PATCH /api/admin/events` persists event lifecycle changes through Firebase Admin.
 - `POST /api/notifications` proxies the caller's approved OnePass bearer token to the Notification API; it does not bypass notification scope or recipient preferences.
 - `GET /api/operator-access` checks event-scoped operator permissions against OnePass at request time.
+- Automated event and check-in notifications use the server-only `ONEPASS_NOTIFICATION_TOKEN`, are idempotent in `notification_dispatches`, and are retried by the Vercel cron route every five minutes.
 - Firestore browser access is denied by `firestore.rules`; privileged access is server-only.
 - `src/lib/server/onepass-auth.ts` verifies OIDC tokens against the configured OnePass JWKS endpoint and fails closed when configuration is missing.
 - `src/lib/server/firebase-admin.ts` is server-only and never imports Admin credentials into browser bundles.

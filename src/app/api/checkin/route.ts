@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { errorResponse } from "@/lib/server/http";
 import { getFirebaseAdmin } from "@/lib/server/firebase-admin";
 import { requireOperator } from "@/lib/server/onepass-auth";
+import { dispatchAttendanceNotification } from "@/lib/server/attendance-notifications";
 import type { CheckInRequest } from "@/types/attendance";
 
 export async function POST(request: NextRequest) {
@@ -42,6 +43,12 @@ export async function POST(request: NextRequest) {
         operatorSubject: operator.sub,
         geoVerification: body.geoVerification ?? null,
       });
+    });
+    await dispatchAttendanceNotification({
+      dispatchId: `checkin-${body.eventId}-${verified.member_id}`,
+      title: "Member checked in",
+      body: "A member check-in was accepted for an attendance event.",
+      actionUrl: "/",
     });
     return NextResponse.json({ status: "PRESENT", verificationRef: verified.verification_id ?? null });
   } catch (error) {

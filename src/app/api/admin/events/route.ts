@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { errorResponse } from "@/lib/server/http";
 import { getFirebaseAdmin } from "@/lib/server/firebase-admin";
 import { requireAdmin } from "@/lib/server/onepass-auth";
+import { dispatchAttendanceNotification } from "@/lib/server/attendance-notifications";
 import type { AttendanceEvent } from "@/types/attendance";
 
 function bearer(request: NextRequest) {
@@ -44,6 +45,12 @@ export async function POST(request: NextRequest) {
       createdAt: new Date().toISOString(),
     };
     const reference = await firestore.collection("events").add(event);
+    await dispatchAttendanceNotification({
+      dispatchId: `event-created-${reference.id}`,
+      title: "Attendance event created",
+      body: `${event.title} was created for ${event.venue}.`,
+      actionUrl: "/",
+    });
     return NextResponse.json({ id: reference.id, ...event }, { status: 201 });
   } catch (error) {
     return errorResponse(error);
@@ -61,7 +68,16 @@ export async function PATCH(request: NextRequest) {
 
     const { firestore } = getFirebaseAdmin();
     const reference = firestore.collection("events").doc(body.id);
+    const current = await reference.get();
     await reference.update({ status: body.status, updatedAt: new Date().toISOString() });
+    if (body.status === "OPEN" && current.get("status") !== "OPEN") {
+      await dispatchAttendanceNotification({
+        dispatchId: `event-opened-${body.id}`,
+        title: "Attendance event is open",
+        body: `${String(current.get("title") ?? "An attendance event")} is now accepting check-ins.`,
+        actionUrl: "/",
+      });
+    }
     return NextResponse.json({ id: body.id, status: body.status });
   } catch (error) {
     return errorResponse(error);
