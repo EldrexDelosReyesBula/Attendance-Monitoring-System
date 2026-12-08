@@ -1,1 +1,50 @@
-# Attendance-Monitoring-System
+# ICS Attendance Monitoring
+
+Temporary development workspace for the ICS Attendance Monitoring System. This is a
+separate Next.js application and does not modify the OnePass Laravel repository.
+
+## Development
+
+```powershell
+npm install
+Copy-Item .env.local.example .env.local
+npm run dev
+```
+
+The Firebase browser configuration is stored in `NEXT_PUBLIC_*` variables. These values
+identify the Firebase web app and are not server credentials. Firebase Admin credentials,
+OnePass OAuth credentials, and notification credentials must be added later as server-only
+environment variables and must never be committed.
+
+## Current status
+
+- Next.js App Router and TypeScript scaffolded.
+- Firebase client initialized for project `attendance-9c85e`.
+- Attendance UI is only a development placeholder.
+- OnePass OAuth uses Authorization Code + PKCE and accepts the production callback at `/auth/callback`.
+
+## Server integration boundaries
+
+- `GET /api/health` reports whether server integrations are configured without exposing secrets.
+- `GET/POST /api/admin/events` requires an administrator OnePass bearer token and Firebase Admin credentials.
+- `POST /api/checkin` requires an event-scoped OnePass operator token, calls the configured OnePass QR verifier, and uses a Firestore transaction to reject duplicate check-ins.
+- `src/lib/server/onepass-auth.ts` verifies OIDC tokens against the configured OnePass JWKS endpoint and fails closed when configuration is missing.
+- `src/lib/server/firebase-admin.ts` is server-only and never imports Admin credentials into browser bundles.
+
+Set the private variables in `.env.local` or the deployment provider from `.env.local.example` before enabling live writes. The public Firebase web values are not sufficient for privileged Firestore or Realtime Database operations.
+
+## OnePass setup for the attendance group
+
+Register the deployed callback URL exactly as `https://ics-attendance.vercel.app/auth/callback` in the OnePass Developer Console. Set these server-only variables in Vercel or `.env.local`:
+
+```env
+ONEPASS_OIDC_CLIENT_ID=op_live_client_...
+ONEPASS_OIDC_CLIENT_SECRET=op_live_sec_...
+ONEPASS_OIDC_ISSUER=https://onepass-gdbe.onrender.com
+ONEPASS_OIDC_JWKS_URL=https://onepass-gdbe.onrender.com/.well-known/jwks.json
+ONEPASS_OIDC_AUTHORIZE_URL=https://onepass-gdbe.onrender.com/oauth/authorize
+ONEPASS_OIDC_TOKEN_URL=https://onepass-gdbe.onrender.com/oauth/token
+ONEPASS_REDIRECT_URI=https://ics-attendance.vercel.app/auth/callback
+```
+
+Never place `ONEPASS_OIDC_CLIENT_SECRET`, Firebase Admin credentials, or bearer tokens in `NEXT_PUBLIC_*` variables or browser code. Rotate any secret that has been shared outside the deployment secret store before testing.
