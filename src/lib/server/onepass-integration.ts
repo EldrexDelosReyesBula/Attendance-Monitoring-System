@@ -294,6 +294,9 @@ export async function registerCardShellCard(): Promise<IntegrationResult> {
     app_id: numericId,
     key: "attendance-overview",
     title: "Attendance Overview",
+    description: "Check-in volume and attendance service status.",
+    accent_color: "#8c1d27",
+    visual_key: "chart",
     details_type: "modal",
   });
 }

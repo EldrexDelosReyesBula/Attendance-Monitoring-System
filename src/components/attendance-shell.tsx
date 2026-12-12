@@ -54,6 +54,8 @@ type OperatorAccessResult = {
   scope_missing?: boolean;
   hint?: string;
   message?: string;
+  role?: string | null;
+  expires_at?: string | null;
 };
 
 const navItems: Array<{ id: View; label: string; icon: typeof House }> = [
@@ -1305,6 +1307,10 @@ function OperatorsView({ events, isAdmin }: { events: AttendanceEvent[]; isAdmin
                     <p className="truncate text-sm font-semibold">{event.title}</p>
                     <p className="mt-0.5 text-xs text-muted-foreground">
                       {event.venue} · {event.status.toLowerCase()}
+                      {result?.role ? ` · ${result.role}` : ""}
+                      {result?.expires_at
+                        ? ` · until ${formatTime(result.expires_at)}`
+                        : ""}
                     </p>
                     {result && result.permissions.length > 0 && (
                       <div className="mt-2 flex flex-wrap gap-1.5">

@@ -31,6 +31,9 @@ export async function GET(request: NextRequest) {
     const access = await fetchOperatorAccess(token, resourceId);
     return NextResponse.json({
       active: access.active,
+      is_operator: access.active,
+      role: access.role ?? null,
+      expires_at: access.expiresAt ?? null,
       permissions: access.permissions,
       can_check_in: access.active && hasCheckinPermission(access.permissions),
       scope_missing: access.scopeMissing,

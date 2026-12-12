@@ -153,12 +153,18 @@ export type OperatorAccess = {
   permissions: string[];
   /** True when OnePass said the token lacks the operator.access scope. */
   scopeMissing: boolean;
+  /** Soonest-expiring assignment's role label (docs: flat + data.role). */
+  role?: string;
+  /** Soonest-expiring assignment's expiry, when reported. */
+  expiresAt?: string;
 };
 
 /** Permission keys that authorize QR check-in. The app declares these in
- *  its OnePass tool manifest (`scan`, `manage_checkins`); matching is
- *  tolerant of naming variants an admin may have entered in the console. */
-const CHECKIN_PERMISSION_HINTS = ["scan", "checkin", "check_in", "check-in", "qr", "verify", "attendance"];
+ *  its OnePass tool manifest (`scan`, `manage_checkins`; dotted forms
+ *  like `scan.qr` also match). Matching is tolerant of naming variants
+ *  an admin may have entered — but view/read-only keys (e.g.
+ *  `view.attendance_list`) deliberately do NOT match. */
+const CHECKIN_PERMISSION_HINTS = ["scan", "checkin", "check_in", "check-in", "qr", "verify"];
 
 export function hasCheckinPermission(permissions: string[]): boolean {
   return permissions.some((permission) => {
@@ -214,14 +220,33 @@ export async function fetchOperatorAccess(
     if (response.status === 401) {
       throw unauthorized("OnePass access token is invalid or expired");
     }
-    const permissions = Array.isArray(payload.permissions)
-      ? payload.permissions.filter((p): p is string => typeof p === "string")
+    // Current OnePass shape: flat fields plus the same under `data`
+    // ({is_operator, role, permissions, expires_at, ...}).
+    const data =
+      payload.data && typeof payload.data === "object" && !Array.isArray(payload.data)
+        ? (payload.data as Record<string, unknown>)
+        : {};
+    const rawPermissions = Array.isArray(payload.permissions)
+      ? payload.permissions
+      : data.permissions;
+    const permissions = Array.isArray(rawPermissions)
+      ? rawPermissions.filter((p): p is string => typeof p === "string")
       : [];
+    const isActive =
+      payload.active === true ||
+      payload.is_operator === true ||
+      data.is_operator === true ||
+      data.active === true;
+    const roleValue = data.role ?? payload.role;
+    const expiresValue = data.expires_at ?? payload.expires_at;
     const access: OperatorAccess = {
       fetchedStatus: response.status,
-      active: response.ok && payload.active === true,
+      active: response.ok && isActive,
       permissions,
       scopeMissing,
+      role: typeof roleValue === "string" && roleValue ? roleValue : undefined,
+      expiresAt:
+        typeof expiresValue === "string" && expiresValue ? expiresValue : undefined,
     };
     if (access.active && hasCheckinPermission(permissions)) return access;
     // A tool-wide (unfiltered) answer is authoritative; don't keep probing

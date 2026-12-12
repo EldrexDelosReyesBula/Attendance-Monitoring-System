@@ -117,14 +117,21 @@ export async function dispatchAttendanceNotification(
     const token = await getNotificationAccessToken();
     if (!token) return "not_configured";
 
+    // Third-party limits (docs/developers/notifications.md): non-admin
+    // audiences cap at 50-char titles / 150-char bodies; administrator
+    // notices may use 255 / 5,000. Truncate member-facing copy so a long
+    // event title/venue can never 422 the broadcast.
+    const isAdminAudience = (input.audience ?? "admins") === "admins";
+    const truncate = (text: string, max: number) =>
+      text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
     const send = (bearer: string) =>
       fetch(`${issuer}/api/v1/notifications/send`, {
         method: "POST",
         headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" },
         body: JSON.stringify({
           target_audience: input.audience ?? "admins",
-          title: input.title,
-          body: input.body,
+          title: isAdminAudience ? input.title : truncate(input.title, 50),
+          body: isAdminAudience ? input.body : truncate(input.body, 150),
           category: input.category ?? NOTIFICATION_CATEGORY,
           priority: "normal",
           action_url: absoluteActionUrl(input.actionUrl),

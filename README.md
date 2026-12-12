@@ -196,6 +196,19 @@ only after administrator approval — submit them early.
    Only declared permissions can be assigned; removing one revokes it
    effectively immediately. Assign operators (event-scoped or tool-wide)
    in OnePass → Tool Operators; the account role does not change.
+   Also declare the named role (Developer Console → Tool Operator roles
+   JSON, or `tool_manifest.operator.roles`) so admins get a “Gate
+   Scanner” dropdown instead of typing a role name:
+   ```json
+   {"operator_roles":[{"role_slug":"gate_scanner","role_name":"Gate Scanner","permissions":["scan","manage_checkins"]}]}
+   ```
+   Operator invitation minting is implemented: OnePass calls
+   `POST /api/v1/webhooks/roles/assign` then
+   `POST /api/v1/operator/mint-invitation` (HMAC `t=,v1=` signed) and we
+   return `{invitation_url}` on the registered homepage host, minted
+   from our invite system. Acceptance fires `operator.accepted` to the
+   webhook receiver; effective access is always re-checked live via
+   `GET /api/v1/operator-access` (role/expiry surfaced in the UI).
 6. **Compliance declarations**: fill the **Privacy policy URL** and
    **Terms URL** (currently blank) and replace the placeholder DPO
    contact (`privacy@app.example`) with a real monitored address.
@@ -210,9 +223,14 @@ only after administrator approval — submit them early.
    `notification_dispatches` via HMAC). These declarations are
    transparency metadata; the deletion flow above enforces them.
 9. **CardShell**: the sync registers the `attendance-overview` card as
-   pending — approve/order it at OnePass Admin → CardShell. Metrics push
+   pending — approve/order it at OnePass Admin → CardShell. Registration
+   sends `description`, `accent_color` (`#8c1d27`) and `visual_key`
+   (`chart`) for the live preview/dashboard card. Metrics push
    (aggregates only) is separate and needs `admin.analytics.push` scope
-   approval or Admin System status; the HMAC push path works today.
+   approval or Admin System status; the HMAC push path works today and
+   now also fires automatically on event create/open with measured
+   health latency. Member-facing notifications respect the third-party
+   50/150-char title/body caps (truncated in code).
 
 `onepass.config.json` in this repo root is the declarative manifest
 (modes, audiences admin/member/toolOperator, navigation, permissions,

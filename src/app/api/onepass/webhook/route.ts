@@ -1,4 +1,4 @@
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash } from "node:crypto";
 
 import { connection, NextRequest, NextResponse } from "next/server";
 
@@ -7,8 +7,8 @@ import { configError, errorResponse } from "@/lib/server/http";
 import {
   acknowledgeDataDeletion,
   confirmDataDeletion,
-  hmacHex,
 } from "@/lib/server/onepass-integration";
+import { verifyOnePassSignature } from "@/lib/server/onepass-signature";
 
 /**
  * OnePass webhook receiver.
@@ -32,32 +32,8 @@ import {
  * HASHES only — never raw student identifiers.
  */
 
-const SIGNATURE_TOLERANCE_SECONDS = 300;
-
-function timingSafeHexEqual(providedHex: string, expectedHex: string | null): boolean {
-  if (!expectedHex || !/^[0-9a-f]{64}$/i.test(providedHex)) return false;
-  const a = Buffer.from(providedHex.toLowerCase(), "hex");
-  const b = Buffer.from(expectedHex.toLowerCase(), "hex");
-  return a.length === b.length && timingSafeEqual(a, b);
-}
-
 function verifySignature(request: NextRequest, rawBody: string): boolean {
-  const header = request.headers.get("x-onepass-signature") ?? "";
-
-  const modern = /t=(\d+),v1=([0-9a-f]+)/i.exec(header);
-  if (modern) {
-    const timestamp = Number(modern[1]);
-    const nowSeconds = Math.floor(Date.now() / 1000);
-    if (!Number.isFinite(timestamp) || Math.abs(nowSeconds - timestamp) > SIGNATURE_TOLERANCE_SECONDS) {
-      return false;
-    }
-    return timingSafeHexEqual(modern[2], hmacHex(`${modern[1]}.${rawBody}`));
-  }
-
-  const legacy = /^(?:sha256=)?([0-9a-f]{64})$/i.exec(header.trim());
-  if (legacy) return timingSafeHexEqual(legacy[1], hmacHex(rawBody));
-
-  return false;
+  return verifyOnePassSignature(request.headers.get("x-onepass-signature"), rawBody);
 }
 
 function collectUserIds(value: unknown, found: string[], depth = 0): void {

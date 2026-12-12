@@ -38,7 +38,15 @@ export async function POST(request: NextRequest) {
     const { FieldValue } = await import("firebase-admin/firestore");
     await inviteRef.update({ uses: FieldValue.increment(1) }).catch(() => undefined);
 
-    if (!eventId) throw notFound("Invitation not found");
+    if (!eventId) {
+      // Tool-wide operator invitation (no specific event).
+      return NextResponse.json({
+        code,
+        event: null,
+        role: typeof invite.get("role") === "string" ? invite.get("role") : null,
+        resourceId: typeof invite.get("resourceId") === "string" ? invite.get("resourceId") : null,
+      });
+    }
     const eventSnap = await firestore.collection("events").doc(eventId).get();
     if (!eventSnap.exists) throw notFound("Invited event no longer exists");
 
