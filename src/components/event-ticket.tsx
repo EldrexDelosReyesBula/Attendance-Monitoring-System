@@ -24,16 +24,16 @@ const TICKET_ASPECT = 741 / 425;
 const FLIP_THRESHOLD_PX = 56;
 
 /**
- * ICS holographic ticket — pure CSS foil (no WebGL canvas, so it can
- * never render blank/broken across devices or remounts).
+ * ICS member pass — a plain two-sided ticket (pure CSS 3D flip, no
+ * canvas, so it renders identically everywhere).
  *
  * Interaction:
- * - Hover (mouse): foil tilts in 3D with a pointer-tracking glare.
- * - Click/tap or Flip button: spring 180° flip.
- * - Drag horizontally: ticket follows the gesture in 3D; past the
- *   threshold it completes the flip, otherwise it springs back.
+ * - Click/tap or Flip button: 180° flip.
+ * - Drag horizontally: ticket follows the gesture; past the threshold
+ *   it completes the flip, otherwise it springs back.
  * Front and back share one measured box — identical size, no stretch.
- * The back carries the real scannable QR (member's OnePass payload).
+ * The back carries the real scannable QR (member's OnePass payload)
+ * and is laid out in a row at every width so it never overflows.
  */
 export function EventTicket({
   title,
@@ -45,8 +45,6 @@ export function EventTicket({
   className,
 }: EventTicketProps) {
   const boxRef = useRef<HTMLDivElement>(null);
-  const tiltRef = useRef<HTMLDivElement>(null);
-  const glareRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(640);
   const [flipped, setFlipped] = useState(false);
   const [dragAngle, setDragAngle] = useState<number | null>(null);
@@ -67,7 +65,10 @@ export function EventTicket({
   }, []);
 
   const height = width / TICKET_ASPECT;
-  const qrSize = Math.round(Math.min(Math.max(width * 0.3, 84), 150));
+  // QR must fit the ticket height too, or the back clips on phones.
+  const qrSize = Math.round(
+    Math.min(Math.max(Math.min(width * 0.3, height * 0.6), 64), 150),
+  );
   const rotation = (flipped ? 180 : 0) + (dragAngle ?? 0);
   // Long names shrink instead of wrapping into a tall stack (mobile).
   const nameLengthFactor = holderName.length > 26 ? 0.6 : holderName.length > 18 ? 0.76 : 1;
@@ -77,51 +78,26 @@ export function EventTicket({
   );
   const smallFontSize = Math.max(9, Math.round(width * 0.02));
 
-  function applyTilt(clientX: number, clientY: number, rect: DOMRect) {
-    const dx = (clientX - rect.left) / rect.width - 0.5;
-    const dy = (clientY - rect.top) / rect.height - 0.5;
-    if (tiltRef.current) {
-      tiltRef.current.style.transform = `perspective(1100px) rotateX(${(-dy * 2 * 6).toFixed(2)}deg) rotateY(${(dx * 2 * 6).toFixed(2)}deg)`;
-    }
-    if (glareRef.current) {
-      glareRef.current.style.background = `radial-gradient(42% 58% at ${(dx + 0.5) * 100}% ${(dy + 0.5) * 100}%, rgba(255,255,255,0.18) 0%, rgba(255,255,255,0) 70%)`;
-    }
-  }
-
-  function resetTilt() {
-    if (tiltRef.current) {
-      tiltRef.current.style.transition = "transform 420ms cubic-bezier(0.22,1,0.36,1)";
-      tiltRef.current.style.transform = "perspective(1100px) rotateX(0deg) rotateY(0deg)";
-    }
-    if (glareRef.current) glareRef.current.style.background = "transparent";
-  }
-
   function onPointerDown(e: React.PointerEvent<HTMLDivElement>) {
     if (e.pointerType === "mouse" && e.button !== 0) return;
     dragRef.current = { startX: e.clientX, moved: false };
     (e.currentTarget as HTMLDivElement).setPointerCapture?.(e.pointerId);
-    if (tiltRef.current) tiltRef.current.style.transition = "none";
   }
 
   function onPointerMove(e: React.PointerEvent<HTMLDivElement>) {
     const drag = dragRef.current;
-    const rect = e.currentTarget.getBoundingClientRect();
-    if (drag) {
-      const dx = e.clientX - drag.startX;
-      if (Math.abs(dx) > 8) drag.moved = true;
-      if (drag.moved) {
-        setDragAngle(Math.max(-42, Math.min(42, (dx / Math.max(width, 1)) * 90)));
-        return;
-      }
+    if (!drag) return;
+    const dx = e.clientX - drag.startX;
+    if (Math.abs(dx) > 8) drag.moved = true;
+    if (drag.moved) {
+      setDragAngle(Math.max(-42, Math.min(42, (dx / Math.max(width, 1)) * 90)));
     }
-    if (e.pointerType === "mouse" && !flipped) applyTilt(e.clientX, e.clientY, rect);
   }
 
   function endDrag(e: React.PointerEvent<HTMLDivElement>) {
     const drag = dragRef.current;
     dragRef.current = null;
     setDragAngle(null);
-    resetTilt();
     if (!drag?.moved) return;
     const dx = e.clientX - drag.startX;
     if (Math.abs(dx) >= FLIP_THRESHOLD_PX) {
@@ -151,9 +127,6 @@ export function EventTicket({
         onPointerMove={onPointerMove}
         onPointerUp={endDrag}
         onPointerCancel={endDrag}
-        onPointerLeave={() => {
-          if (!dragRef.current) resetTilt();
-        }}
         className="relative mx-auto w-full max-w-[741px] cursor-pointer touch-pan-y select-none"
         style={{ height, perspective: "1400px" }}
       >
@@ -163,24 +136,15 @@ export function EventTicket({
             transformStyle: "preserve-3d",
             transform: `rotateY(${rotation}deg)`,
             transition:
-              dragAngle === null
-                ? "transform 680ms cubic-bezier(0.34, 1.35, 0.5, 1)"
-                : "none",
+              dragAngle === null ? "transform 450ms ease-out" : "none",
           }}
         >
-          {/* FRONT — CSS holographic foil ticket */}
+          {/* FRONT */}
           <div
-            ref={tiltRef}
             className="absolute inset-0 [backface-visibility:hidden]"
             style={{ transformStyle: "preserve-3d" }}
           >
-            <div className="holo-ticket absolute inset-0 overflow-hidden border border-white/15 text-neutral-50">
-              <div className="holo-sheen" aria-hidden="true" />
-              <div
-                ref={glareRef}
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-0 transition-[background] duration-300"
-              />
+            <div className="absolute inset-0 overflow-hidden border border-white/15 bg-neutral-900 text-neutral-50">
               {/* perforation + stub */}
               <div
                 aria-hidden="true"
@@ -226,7 +190,7 @@ export function EventTicket({
                 <div className="mt-auto">
                   <p
                     className="font-black uppercase leading-[0.98] tracking-tight text-neutral-50"
-                    style={{ fontSize: nameFontSize, textShadow: "0 2px 14px rgba(0,0,0,0.55)" }}
+                    style={{ fontSize: nameFontSize }}
                   >
                     {holderName}
                   </p>
@@ -244,13 +208,13 @@ export function EventTicket({
 
           {/* BACK — centered QR presentation (same box) */}
           <div
-            className="holo-ticket absolute inset-0 flex flex-col items-center justify-center gap-3 overflow-hidden border border-white/15 p-4 text-center text-neutral-50 [backface-visibility:hidden] sm:flex-row sm:gap-8 sm:p-0 sm:text-left"
+            className="absolute inset-0 flex items-center justify-center gap-4 overflow-hidden border border-white/15 bg-neutral-900 p-4 text-left text-neutral-50 [backface-visibility:hidden] sm:gap-8 sm:px-8"
             style={{ transform: "rotateY(180deg)" }}
             aria-hidden={!flipped}
           >
             <div className="min-w-0">
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={ICS_LOGO_URL} alt="" className="mx-auto mb-3 size-9 border border-white/25 object-cover sm:mx-0" />
+              <img src={ICS_LOGO_URL} alt="" className="mb-3 hidden size-9 border border-white/25 object-cover min-[520px]:block" />
               <p className="text-[10px] font-bold uppercase tracking-[0.25em] text-red-300">
                 ICS · OnePass Pass
               </p>

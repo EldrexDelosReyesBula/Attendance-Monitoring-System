@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { JetBrains_Mono } from "next/font/google";
 import "./globals.css";
 
@@ -89,6 +89,12 @@ export const metadata: Metadata = {
     "onepass:client_id":
       process.env.NEXT_PUBLIC_ONEPASS_CLIENT_ID ?? "op_live_client_p4hw8vprap",
   },
+};
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

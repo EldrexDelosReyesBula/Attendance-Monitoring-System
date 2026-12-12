@@ -1,16 +1,14 @@
 import { cookies } from "next/headers";
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { CheckCircle, QrCode, ShieldCheck, UsersThree, WarningCircle } from "@phosphor-icons/react/dist/ssr";
-import { Suspense, type ReactNode } from "react";
+import { WarningCircle } from "@phosphor-icons/react/dist/ssr";
+import { Suspense } from "react";
 
 import { AdminShellInit } from "@/components/adminshell-init";
 import { AttendanceShell } from "@/components/attendance-shell";
-import { EventTicket } from "@/components/event-ticket";
 import { OnePassButton } from "@/components/onepass-button";
+import { PhysicsFooter } from "@/components/physics-footer";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { getFirebaseAdmin } from "@/lib/server/firebase-admin";
 import { normalizeInviteCode } from "@/lib/server/invites";
@@ -245,18 +243,18 @@ function LandingPage({
         dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
       />
       <AdminShellInit />
-      <header className="border-b border-white/10 bg-neutral-950/90 backdrop-blur">
-        <div className="mx-auto flex max-w-7xl items-center justify-between px-6 py-5 lg:px-10">
-          <div className="flex items-center gap-3">
+      <header className="border-b border-white/10">
+        <div className="mx-auto flex max-w-5xl items-center justify-between gap-3 px-4 py-4 sm:px-6">
+          <div className="flex min-w-0 items-center gap-3">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src="https://eldrex.neocities.org/logo/inventory/logo-2.jpg"
               alt="ICS Attendance"
-              className="size-10 border border-white/15 object-cover"
+              className="size-9 shrink-0 border border-white/15 object-cover"
             />
-            <div>
-              <p className="font-semibold">ICS Attendance</p>
-              <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-neutral-400">
+            <div className="min-w-0">
+              <p className="truncate text-sm font-semibold">ICS Attendance</p>
+              <p className="hidden text-[10px] font-semibold uppercase tracking-[0.2em] text-neutral-500 min-[420px]:block">
                 Powered by OnePass
               </p>
             </div>
@@ -268,7 +266,7 @@ function LandingPage({
       </header>
 
       {errorMessage && (
-        <div className="mx-auto max-w-7xl px-6 pt-6 lg:px-10">
+        <div className="mx-auto max-w-5xl px-4 pt-6 sm:px-6">
           <Alert
             variant="destructive"
             className="border-red-400/40 bg-red-500/10 text-red-100"
@@ -293,8 +291,8 @@ function LandingPage({
       )}
 
       {inviteEvent && (
-        <div className="mx-auto max-w-7xl px-6 pt-8 lg:px-10">
-          <Card className="animate-rise border-l-4 border-l-emerald-500 bg-neutral-900 text-neutral-50">
+        <div className="mx-auto max-w-5xl px-4 pt-8 sm:px-6">
+          <Card className="border-l-4 border-l-emerald-500 bg-neutral-900 text-neutral-50">
             <CardContent className="flex flex-wrap items-center gap-4 p-5">
               <div className="min-w-0 flex-1">
                 <p className="text-[10px] font-bold uppercase tracking-[0.25em] text-emerald-300">
@@ -315,131 +313,81 @@ function LandingPage({
         </div>
       )}
 
-      <section className="relative isolate overflow-hidden">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
-          src="https://ebula.neocities.org/files/inventory/attendance1.webp"
-          alt=""
-          aria-hidden="true"
-          fetchPriority="high"
-          className="absolute inset-0 -z-20 h-full w-full object-cover object-[center_72%] opacity-90"
-        />
-        <div className="absolute inset-0 -z-10 bg-gradient-to-b from-neutral-950/55 via-neutral-950/25 to-neutral-950" />
-        <div className="absolute inset-0 -z-10 bg-gradient-to-r from-neutral-950/70 via-neutral-950/20 to-transparent" />
-        <div className="absolute inset-0 -z-10 bg-[radial-gradient(circle_at_75%_20%,rgba(151,27,47,.28),transparent_36%),radial-gradient(circle_at_15%_80%,rgba(45,79,132,.18),transparent_34%)]" />
-        <div className="mx-auto grid max-w-7xl items-center gap-16 px-6 py-24 lg:grid-cols-[1.05fr_.95fr] lg:px-10 lg:py-32">
-          <div className="animate-rise self-center">
-            <p className="mb-5 text-xs font-bold uppercase tracking-[0.28em] text-red-300">
-              Campus operations platform
-            </p>
-            <h1 className="max-w-3xl text-5xl font-bold leading-[1.05] tracking-tight sm:text-6xl">
-              Attendance operations, built for trusted campus events.
+      <section>
+        <div className="mx-auto max-w-5xl px-4 py-14 sm:px-6 sm:py-20 lg:py-24">
+          <div className="max-w-2xl">
+            <h1 className="text-3xl font-bold leading-tight tracking-tight sm:text-4xl lg:text-[2.75rem] lg:leading-[1.1]">
+              Event attendance, verified through OnePass.
             </h1>
-            <p className="mt-7 max-w-xl text-lg leading-8 text-neutral-300">
-              OnePass sign-in. Verified operators. QR check-in, recorded instantly.
+            <p className="mt-5 text-base leading-7 text-neutral-400 sm:text-lg sm:leading-8">
+              Administrators open events and assign operators. Members present
+              their OnePass QR, operators scan it, and OnePass verifies every
+              check-in against a real event record.
             </p>
-            <div className="mt-9 flex flex-wrap gap-3">
-              <OnePassButton />
-              <Button asChild size="lg" variant="outline" className="border-white/25 bg-transparent text-neutral-50 hover:bg-white/10 hover:text-white">
-                <a href="/api/auth/onepass/start?prompt=add_account">
-                  Use a different OnePass account
+            <div className="mt-8 flex flex-col gap-3 sm:flex-row sm:items-center">
+              <OnePassButton className="w-full justify-center sm:w-auto" />
+              <div className="flex items-center justify-center gap-5 sm:justify-start">
+                <a
+                  href="/api/auth/onepass/start?prompt=add_account"
+                  className="py-2 text-sm text-neutral-300 underline-offset-4 hover:text-white hover:underline"
+                >
+                  Use a different account
                 </a>
-              </Button>
-              <Button asChild size="lg" variant="ghost" className="text-neutral-50 hover:bg-white/10 hover:text-white">
-                <a href="https://onepass-gdbe.onrender.com/docs">Read OnePass docs</a>
-              </Button>
+                <a
+                  href="https://onepass-gdbe.onrender.com/docs"
+                  className="py-2 text-sm text-neutral-300 underline-offset-4 hover:text-white hover:underline"
+                >
+                  OnePass docs
+                </a>
+              </div>
             </div>
-            <div className="mt-9 flex flex-wrap gap-5 text-sm text-neutral-300">
-              <span className="inline-flex items-center gap-2">
-                <CheckCircle className="text-emerald-400" weight="fill" /> Server-authorized access
-              </span>
-              <span className="inline-flex items-center gap-2">
-                <CheckCircle className="text-emerald-400" weight="fill" /> Duplicate check-in protection
-              </span>
-            </div>
-          </div>
-
-          <div
-            className="animate-rise transition-transform duration-500 hover:-translate-y-1"
-            style={{ animationDelay: "150ms" }}
-          >
-            <div className="mb-3 flex items-center justify-between">
-              <Badge variant="secondary">AdminShell · Member pass</Badge>
-              <span className="text-[11px] uppercase tracking-[0.2em] text-neutral-400">
-                Holographic ticket
-              </span>
-            </div>
-            <EventTicket
-              title="Freshers Orientation 2026"
-              holderName="ICS Member"
-              memberNumber="OP-26-M-000001"
-              meta="Main Hall · QR check-in"
-              qrValue="https://ics-attendance.vercel.app"
-            />
-            <p className="mt-3 text-xs text-neutral-400">
-              After sign-in, this ticket carries your own OnePass QR.
+            <p className="mt-8 text-sm leading-6 text-neutral-500">
+              Access is authorized by OnePass on every request, and duplicate
+              check-ins are rejected.
             </p>
           </div>
         </div>
       </section>
 
       <section className="border-t border-white/10">
-        <div className="mx-auto max-w-7xl px-6 py-16 lg:px-10">
-          <p className="text-xs font-bold uppercase tracking-[0.28em] text-red-300">
-            How check-in works
-          </p>
-          <h2 className="mt-3 text-3xl font-bold tracking-tight">Three steps, zero shared passwords</h2>
-          <div className="mt-10 grid gap-px border border-white/10 bg-white/10 md:grid-cols-3">
+        <div className="mx-auto max-w-5xl px-4 py-12 sm:px-6 sm:py-16">
+          <h2 className="text-xl font-bold tracking-tight sm:text-2xl">How check-in works</h2>
+          <ol className="mt-8 grid gap-8 sm:grid-cols-3 sm:gap-10">
             {[
               {
                 step: "01",
                 title: "Sign in with OnePass",
-                text: "One secure sign-in for members, operators, and admins.",
+                text: "Members, operators, and administrators use the same sign-in.",
               },
               {
                 step: "02",
                 title: "Admin opens an event",
-                text: "Operators are scoped to that event only.",
+                text: "Operators are authorized for that event only.",
               },
               {
                 step: "03",
-                title: "Scan. Verified. Recorded.",
+                title: "Scan and verify",
                 text: "OnePass verifies the QR live. Duplicates are rejected.",
               },
             ].map((item) => (
-              <div key={item.step} className="group bg-neutral-950 p-6 transition-colors hover:bg-neutral-900">
-                <p className="text-sm font-bold text-red-300">{item.step}</p>
-                <h3 className="mt-3 text-lg font-semibold">{item.title}</h3>
-                <p className="mt-2 text-sm leading-6 text-neutral-400">{item.text}</p>
-              </div>
+              <li key={item.step}>
+                <p className="text-sm font-bold text-red-400">{item.step}</p>
+                <h3 className="mt-2 font-semibold">{item.title}</h3>
+                <p className="mt-1.5 text-sm leading-6 text-neutral-400">{item.text}</p>
+              </li>
             ))}
-          </div>
+          </ol>
         </div>
       </section>
 
-      <section className="border-t border-white/10 bg-white/[.03]">
-        <div className="mx-auto grid max-w-7xl gap-5 px-6 py-16 md:grid-cols-3 lg:px-10">
-          <Feature icon={<QrCode size={24} />} title="Fast QR check-in" text="Phone camera in, verified attendance out." />
-          <Feature icon={<UsersThree size={24} />} title="Scoped operators" text="Event helpers get event-only access." />
-          <Feature icon={<ShieldCheck size={24} />} title="OnePass governance" text="Roles and consent enforced by OnePass." />
+      <footer className="border-t border-white/10">
+        <PhysicsFooter />
+        <div className="mx-auto flex max-w-5xl flex-col gap-1.5 px-4 py-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] text-xs text-neutral-500 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+          <p>ICS Attendance · Integrated Computer Society, Navotas Polytechnic College</p>
+          <p>Powered by OnePass</p>
         </div>
-      </section>
-      <footer className="border-t border-white/10 px-6 py-8 text-center text-sm text-neutral-400">
-        ICS Attendance · A campus operations application integrated with OnePass.
       </footer>
     </main>
-  );
-}
-
-function Feature({ icon, title, text }: { icon: ReactNode; title: string; text: string }) {
-  return (
-    <Card className="border-white/10 bg-white/[.04] text-neutral-50">
-      <CardContent className="p-6">
-        <div className="mb-5 grid size-11 place-items-center bg-primary/20 text-red-200">{icon}</div>
-        <h2 className="mb-2 text-lg font-semibold">{title}</h2>
-        <p className="text-sm leading-6 text-neutral-400">{text}</p>
-      </CardContent>
-    </Card>
   );
 }
 

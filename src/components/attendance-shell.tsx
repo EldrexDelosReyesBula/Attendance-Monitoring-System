@@ -479,9 +479,9 @@ export function AttendanceShell({
           </div>
         </aside>
 
-        <main className="min-w-0 flex-1 px-4 py-6 sm:px-8 sm:py-9">
+        <main className="min-w-0 flex-1 px-4 py-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:px-8 sm:py-9 sm:pb-[max(2.25rem,env(safe-area-inset-bottom))]">
           <div className="mx-auto max-w-6xl">
-            <div className="mb-6 flex snap-x gap-1 overflow-x-auto border bg-card p-1 [mask-image:linear-gradient(to_right,transparent,black_24px,black_calc(100%-24px),transparent)] [scrollbar-width:none] lg:hidden [&::-webkit-scrollbar]:hidden">
+            <div className="mb-6 flex snap-x gap-1 overflow-x-auto border bg-card p-1 [scrollbar-width:none] lg:hidden [&::-webkit-scrollbar]:hidden">
               {navItems.map(({ id, label, icon: Icon }) => (
                 <button
                   key={id}
@@ -554,7 +554,7 @@ export function AttendanceShell({
               </div>
             )}
 
-            <div key={view} className="animate-rise">
+            <div key={view} className="animate-fade">
               {view === "overview" && (
                 <Overview
                   events={events}
@@ -646,11 +646,11 @@ export function AttendanceShell({
             {pendingDelete.present > 0 ? ` ${pendingDelete.present} attendance record(s)` : " attendance records"}?
             This cannot be undone.
           </p>
-          <div className="mt-5 flex justify-end gap-3">
-            <Button type="button" variant="outline" disabled={deleting} onClick={() => setPendingDelete(null)}>
+          <div className="mt-5 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+            <Button type="button" variant="outline" className="w-full sm:w-auto" disabled={deleting} onClick={() => setPendingDelete(null)}>
               Keep event
             </Button>
-            <Button type="button" variant="destructive" disabled={deleting} onClick={() => void deleteEvent(pendingDelete)}>
+            <Button type="button" variant="destructive" className="w-full sm:w-auto" disabled={deleting} onClick={() => void deleteEvent(pendingDelete)}>
               {deleting ? <Spinner /> : null}
               {deleting ? "Deleting…" : "Delete event"}
             </Button>
@@ -816,7 +816,7 @@ function InviteModal({
           ) : (
             <ul className="mt-2 divide-y border">
               {invites.map((invite) => (
-                <li key={invite.code} className="flex items-center gap-3 px-3 py-2 text-sm">
+                <li key={invite.code} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-sm">
                   <span className="font-mono font-bold">{invite.code}</span>
                   <span className="text-xs text-muted-foreground">
                     {invite.revoked ? "Revoked" : `${invite.uses} use${invite.uses === 1 ? "" : "s"}`}
@@ -932,7 +932,7 @@ function Overview({
             <button
               type="button"
               onClick={onCreate}
-              className="inline-flex items-center gap-2 rounded-none bg-primary px-4 py-2.5 text-sm font-semibold text-white"
+              className="flex w-full items-center justify-center gap-2 rounded-none bg-primary px-4 py-2.5 text-sm font-semibold text-white sm:w-auto"
             >
               <Plus size={18} /> Create event
             </button>
@@ -957,7 +957,7 @@ function Overview({
           detail={active?.title ?? "No event is open"}
         />
       </div>
-      <div className="mt-8 rounded-none border bg-card p-6">
+      <div className="mt-8 rounded-none border bg-card p-4 sm:p-6">
         <div className="flex items-center justify-between">
           <div>
             <h2 className="font-bold">Events</h2>
@@ -972,7 +972,7 @@ function Overview({
         </div>
         <div className="mt-5 space-y-3">
           {events.slice(0, 5).map((event) => (
-            <div key={event.id} className="flex items-center gap-3 rounded-none border border-slate-100 px-4 py-3">
+            <div key={event.id} className="flex flex-wrap items-center gap-3 rounded-none border border-slate-100 px-4 py-3">
               <span className="size-2 rounded-none bg-emerald-500" />
               <span className="min-w-0 flex-1 truncate text-sm font-semibold">{event.title}</span>
               <Status status={event.status} />
@@ -1030,7 +1030,7 @@ function EventsView({
             <button
               type="button"
               onClick={onCreate}
-              className="inline-flex items-center gap-2 rounded-none bg-primary px-4 py-2.5 text-sm font-semibold text-white"
+              className="flex w-full items-center justify-center gap-2 rounded-none bg-primary px-4 py-2.5 text-sm font-semibold text-white sm:w-auto"
             >
               <Plus size={18} /> Create event
             </button>
@@ -1048,19 +1048,18 @@ function EventsView({
         {events.map((event) => (
           <article
             key={event.id}
-            className={`group relative overflow-hidden border border-l-4 bg-card p-5 transition-shadow hover:shadow-[0_2px_0_0_var(--primary)] ${STATUS_BAR[event.status] ?? "border-l-slate-300"}`}
+            className={`border border-l-4 bg-card p-4 sm:p-5 ${STATUS_BAR[event.status] ?? "border-l-slate-300"}`}
           >
-            {event.status === "OPEN" && <div className="holo-sheen" aria-hidden="true" />}
             <div className="relative flex flex-col justify-between gap-5 lg:flex-row lg:items-center">
               <div>
                 <div className="flex flex-wrap items-center gap-3">
-                  <h2 className="text-lg font-bold">{event.title}</h2>
+                  <h2 className="min-w-0 text-base font-bold sm:text-lg">{event.title}</h2>
                   <Status status={event.status} />
                   {canManage && (
                     <span className="text-xs text-muted-foreground">{event.present} present</span>
                   )}
                 </div>
-                <p className="mt-2 flex items-center gap-1.5 text-sm text-muted-foreground">
+                <p className="mt-2 flex flex-wrap items-center gap-1.5 text-sm text-muted-foreground">
                   <MapPin size={16} />
                   {event.venue}
                   <span>·</span>
@@ -1089,7 +1088,7 @@ function EventsView({
                     value={event.status}
                     disabled={pendingStatusId === event.id}
                     onChange={(item) => void onStatusChange(event.id, item.target.value as EventStatus)}
-                    className="h-9 rounded-none border bg-card px-3 text-xs font-semibold disabled:opacity-60"
+                    className="h-11 rounded-none border bg-card px-3 text-base font-semibold disabled:opacity-60 sm:h-9 sm:text-xs"
                     aria-label={`Change status for ${event.title}`}
                   >
                     <option>DRAFT</option>
@@ -1197,7 +1196,7 @@ function OperatorsView({ events, isAdmin }: { events: AttendanceEvent[]; isAdmin
         description="Live from OnePass, per event."
         action={
           !isAdmin ? (
-            <Button type="button" variant="outline" onClick={() => void checkAll()} disabled={checking}>
+            <Button type="button" variant="outline" className="w-full sm:w-auto" onClick={() => void checkAll()} disabled={checking}>
               {checking ? <Spinner /> : null}
               {checking ? "Checking…" : "Check again"}
             </Button>
@@ -1481,14 +1480,14 @@ function CheckInView({
         title="Check-in station"
         description="Scan a member QR to record attendance."
       />
-      <section className="rounded-none border bg-card p-6">
+      <section className="rounded-none border bg-card p-4 sm:p-6">
         <label className="block text-sm font-semibold">
           Event
           <select
             value={selectedEventId}
             onChange={(event) => onEventIdChange(event.target.value)}
             disabled={scanning || openEvents.length === 0}
-            className="mt-2 w-full rounded-none border border-input px-3 py-2.5 text-sm disabled:opacity-60"
+            className="mt-2 h-11 w-full rounded-none border border-input px-3 text-base disabled:opacity-60 sm:text-sm"
           >
             <option value="">Select an OPEN event</option>
             {openEvents.map((event) => (
@@ -1566,7 +1565,6 @@ function CheckInView({
                   <span aria-hidden="true" className="absolute right-4 top-4 size-8 border-r-2 border-t-2 border-white/80" />
                   <span aria-hidden="true" className="absolute bottom-4 left-4 size-8 border-b-2 border-l-2 border-white/80" />
                   <span aria-hidden="true" className="absolute bottom-4 right-4 size-8 border-b-2 border-r-2 border-white/80" />
-                  <span aria-hidden="true" className="animate-scanline absolute left-8 right-8 h-0.5 bg-red-400/90 shadow-[0_0_12px_rgba(248,113,113,0.9)]" />
                 </>
               )}
             </div>
@@ -1603,7 +1601,7 @@ function CheckInView({
               }}
             >
               <Label htmlFor="manual-qr">No camera? Paste a QR payload</Label>
-              <div className="mt-2 flex gap-2">
+              <div className="mt-2 flex flex-col gap-2 sm:flex-row">
                 <Input
                   id="manual-qr"
                   value={manualPayload}
@@ -1613,6 +1611,7 @@ function CheckInView({
                 <Button
                   type="submit"
                   variant="secondary"
+                  className="w-full shrink-0 sm:w-auto"
                   disabled={!manualPayload.trim() || submitting}
                 >
                   {submitting ? <Spinner /> : null}
@@ -1868,8 +1867,8 @@ function SettingsView({
               .filter(([, value]) => value)
               .map(([label, value]) => (
                 <div key={label} className="flex items-baseline justify-between gap-4 text-sm">
-                  <dt className="text-muted-foreground">{label}</dt>
-                  <dd className="truncate font-medium">{value}</dd>
+                  <dt className="shrink-0 text-muted-foreground">{label}</dt>
+                  <dd className="min-w-0 truncate font-medium">{value}</dd>
                 </div>
               ))}
           </dl>
@@ -1967,7 +1966,7 @@ function SettingsView({
         )}
       </div>
 
-      <section className="mt-8 rounded-none border bg-card p-6">
+      <section className="mt-8 rounded-none border bg-card p-4 sm:p-6">
         <h2 className="font-bold">Sync OnePass integration</h2>
         <p className="mt-1 text-sm text-muted-foreground">
           Declares data collection, registers the dashboard card, pushes metrics + health.
@@ -2000,7 +1999,7 @@ function SettingsView({
         )}
       </section>
 
-      <section className="mt-8 rounded-none border bg-card p-6">
+      <section className="mt-8 rounded-none border bg-card p-4 sm:p-6">
         <h2 className="font-bold">Send OnePass notification</h2>
         <p className="mt-1 text-sm text-muted-foreground">
           To administrators, category <code>attendance</code>.
@@ -2033,7 +2032,7 @@ function SettingsView({
             <ul className="mt-2 space-y-1.5 text-sm text-muted-foreground">
               {dispatches.slice(0, 5).map((dispatch) => (
                 <li key={dispatch.dispatchId} className="flex flex-wrap gap-x-2">
-                  <code>{dispatch.dispatchId}</code>
+                  <code className="min-w-0 break-all">{dispatch.dispatchId}</code>
                   <span>· {dispatch.status}</span>
                   {dispatch.statusCode && <span>· HTTP {dispatch.statusCode}</span>}
                   {dispatch.errorCode && <span>· {dispatch.errorCode}</span>}
@@ -2060,12 +2059,12 @@ function PageHeader({
 }) {
   return (
     <div className="mb-8 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
-      <div>
+      <div className="min-w-0">
         <p className="text-xs font-bold uppercase tracking-[0.18em] text-primary">{eyebrow}</p>
         <h1 className="mt-2 text-2xl font-bold tracking-tight sm:text-3xl">{title}</h1>
         <p className="mt-2 max-w-2xl text-sm leading-6 text-muted-foreground">{description}</p>
       </div>
-      {action}
+      {action ? <div className="w-full shrink-0 sm:w-auto">{action}</div> : null}
     </div>
   );
 }
@@ -2167,7 +2166,7 @@ function Modal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="modal-title"
-        className="w-full max-w-md rounded-none bg-white p-6 shadow-2xl"
+        className="max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto rounded-none bg-white p-5 shadow-2xl sm:p-6"
       >
         <div className="flex items-center justify-between">
           <h2 id="modal-title" className="text-lg font-bold">
