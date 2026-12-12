@@ -38,6 +38,14 @@ import {
 
 type View = "overview" | "events" | "operators" | "check-in" | "pass" | "settings";
 type EventStatus = "DRAFT" | "SCHEDULED" | "OPEN" | "PAUSED" | "CLOSED";
+type RegistrationConfig = {
+  enabled: boolean;
+  label?: string;
+  opensAt?: string;
+  closesAt?: string;
+  capacity?: number;
+};
+
 type AttendanceEvent = {
   id: string;
   title: string;
@@ -46,6 +54,17 @@ type AttendanceEvent = {
   status: EventStatus;
   present: number;
   modes: string[];
+  registration?: RegistrationConfig;
+  registrationCount?: number;
+};
+
+type MyTicket = {
+  eventId: string;
+  title: string;
+  venue: string;
+  status: string;
+  phase: string | null;
+  registeredAt: string | null;
 };
 
 type OperatorAccessResult = {
@@ -76,6 +95,10 @@ function normalizeEvent(value: Record<string, unknown>): AttendanceEvent {
       : typeof value.createdAt === "string"
         ? value.createdAt
         : "Schedule pending";
+  const rawRegistration =
+    value.registration && typeof value.registration === "object"
+      ? (value.registration as Record<string, unknown>)
+      : undefined;
   return {
     id: String(value.id ?? ""),
     title: String(value.title ?? "Untitled event"),
@@ -84,7 +107,50 @@ function normalizeEvent(value: Record<string, unknown>): AttendanceEvent {
     status: String(value.status ?? "DRAFT").toUpperCase() as EventStatus,
     present: Number(value.present ?? 0),
     modes: Array.isArray(value.enabledModes) ? value.enabledModes.map(String) : ["QR_SCAN"],
+    registration: rawRegistration
+      ? {
+          enabled: rawRegistration.enabled === true,
+          label:
+            typeof rawRegistration.label === "string" ? rawRegistration.label : undefined,
+          opensAt:
+            typeof rawRegistration.opensAt === "string"
+              ? rawRegistration.opensAt
+              : undefined,
+          closesAt:
+            typeof rawRegistration.closesAt === "string"
+              ? rawRegistration.closesAt
+              : undefined,
+          capacity:
+            typeof rawRegistration.capacity === "number"
+              ? rawRegistration.capacity
+              : undefined,
+        }
+      : undefined,
+    registrationCount:
+      typeof value.registrationCount === "number" ? value.registrationCount : 0,
   };
+}
+
+/** Client mirror of the server registration phase derivation. */
+function registrationPhase(
+  event: AttendanceEvent,
+  now: Date = new Date(),
+): "disabled" | "upcoming" | "open" | "closed" {
+  const config = event.registration;
+  if (!config?.enabled) return "disabled";
+  const time = now.getTime();
+  if (config.opensAt && time < Date.parse(config.opensAt)) return "upcoming";
+  if (config.closesAt && time > Date.parse(config.closesAt)) return "closed";
+  return "open";
+}
+
+function registrationIsFull(event: AttendanceEvent): boolean {
+  const capacity = event.registration?.capacity;
+  return (
+    typeof capacity === "number" &&
+    capacity > 0 &&
+    (event.registrationCount ?? 0) >= capacity
+  );
 }
 
 function formatTime(value: string): string {
@@ -213,6 +279,9 @@ export function AttendanceShell({
   const [inviteBanner, setInviteBanner] = useState(inviteEvent ?? null);
   const [inviteDismissed, setInviteDismissed] = useState(false);
   const [inviteFor, setInviteFor] = useState<AttendanceEvent | null>(null);
+  const [registrationFor, setRegistrationFor] = useState<AttendanceEvent | null>(null);
+  const [myTickets, setMyTickets] = useState<MyTicket[]>([]);
+  const [registrationBusyId, setRegistrationBusyId] = useState<string | null>(null);
 
   // Redeem the invite once per browser session (counts one use).
   useEffect(() => {
@@ -312,6 +381,85 @@ export function AttendanceShell({
   useEffect(() => {
     queueMicrotask(() => void loadEvents());
   }, [loadEvents]);
+
+  const registeredIds = useMemo(
+    () => new Set(myTickets.map((ticket) => ticket.eventId)),
+    [myTickets],
+  );
+
+  const loadMyTickets = useCallback(async () => {
+    if (isAdmin) return;
+    try {
+      const response = await apiFetch("/api/registrations/mine", {
+        cache: "no-store",
+      });
+      const payload = (await response.json().catch(() => ({}))) as {
+        tickets?: MyTicket[];
+      };
+      if (response.ok && Array.isArray(payload.tickets)) {
+        setMyTickets(payload.tickets);
+      }
+    } catch {
+      // Tickets are best-effort here; registration actions still work.
+    }
+  }, [isAdmin]);
+
+  useEffect(() => {
+    queueMicrotask(() => void loadMyTickets());
+  }, [loadMyTickets]);
+
+  async function registerForEvent(event: AttendanceEvent) {
+    if (registrationBusyId) return;
+    setRegistrationBusyId(event.id);
+    try {
+      const response = await apiFetch("/api/registrations", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ eventId: event.id }),
+      });
+      const payload = (await response.json().catch(() => ({}))) as {
+        message?: string;
+      };
+      if (!response.ok) {
+        setNotice(payload.message ?? "Registration failed. Please try again.");
+        return;
+      }
+      await loadMyTickets();
+      void loadEvents();
+      setNotice(`Registered for “${event.title}”. Your ticket is in My Pass.`);
+    } catch {
+      setNotice("Registration failed. Check your connection and try again.");
+    } finally {
+      setRegistrationBusyId(null);
+    }
+  }
+
+  async function cancelRegistration(event: AttendanceEvent) {
+    if (registrationBusyId) return;
+    setRegistrationBusyId(event.id);
+    try {
+      const response = await apiFetch(
+        `/api/registrations?eventId=${encodeURIComponent(event.id)}`,
+        { method: "DELETE" },
+      );
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => ({}))) as {
+          message?: string;
+        };
+        setNotice(payload.message ?? "Registration could not be cancelled.");
+        return;
+      }
+      setMyTickets((current) =>
+        current.filter((ticket) => ticket.eventId !== event.id),
+      );
+      void loadEvents();
+      setNotice(`Registration cancelled for “${event.title}”.`);
+    } catch {
+      setNotice("Registration could not be cancelled. Check your connection.");
+    } finally {
+      setRegistrationBusyId(null);
+    }
+  }
 
   async function createEvent(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -585,6 +733,11 @@ export function AttendanceShell({
                     setCheckInEventId(id);
                     setView("check-in");
                   }}
+                  registeredIds={registeredIds}
+                  registrationBusyId={registrationBusyId}
+                  onRegister={(event) => void registerForEvent(event)}
+                  onCancelRegistration={(event) => void cancelRegistration(event)}
+                  ticketCount={myTickets.length}
                 />
               )}
               {activeView === "events" && (
@@ -602,6 +755,11 @@ export function AttendanceShell({
                   onDeleteRequest={setPendingDelete}
                   pendingStatusId={pendingStatusId}
                   onInviteRequest={setInviteFor}
+                  registeredIds={registeredIds}
+                  registrationBusyId={registrationBusyId}
+                  onRegister={(event) => void registerForEvent(event)}
+                  onCancelRegistration={(event) => void cancelRegistration(event)}
+                  onRegistrationRequest={setRegistrationFor}
                 />
               )}
               {activeView === "operators" && <OperatorsView events={events} isAdmin={isAdmin} />}
@@ -616,7 +774,12 @@ export function AttendanceShell({
                 />
               )}
               {activeView === "pass" && (
-                <PassView userLabel={userLabel} memberNumber={memberNumber} qrPayload={qrPayload} />
+                <PassView
+                  userLabel={userLabel}
+                  memberNumber={memberNumber}
+                  qrPayload={qrPayload}
+                  tickets={myTickets}
+                />
               )}
               {activeView === "settings" && (
                 <SettingsView
@@ -682,6 +845,22 @@ export function AttendanceShell({
           event={inviteFor}
           onClose={() => setInviteFor(null)}
           onNotice={setNotice}
+        />
+      )}
+
+      {registrationFor && (
+        <RegistrationModal
+          event={registrationFor}
+          onClose={() => setRegistrationFor(null)}
+          onNotice={setNotice}
+          onSaved={(eventId, registration) => {
+            setEvents((current) =>
+              current.map((item) =>
+                item.id === eventId ? { ...item, registration } : item,
+              ),
+            );
+            setRegistrationFor(null);
+          }}
         />
       )}
 
@@ -940,6 +1119,215 @@ function InviteModal({
   );
 }
 
+type RegistrantRow = {
+  memberId: string;
+  name: string | null;
+  email: string | null;
+  memberNumber: string | null;
+  studentId: string | null;
+  status: string;
+  phase: string | null;
+  registeredAt: string | null;
+};
+
+function toLocalInputValue(iso?: string): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function RegistrationModal({
+  event,
+  onClose,
+  onNotice,
+  onSaved,
+}: {
+  event: AttendanceEvent;
+  onClose: () => void;
+  onNotice: (message: string) => void;
+  onSaved: (eventId: string, registration: RegistrationConfig) => void;
+}) {
+  const initial = event.registration;
+  const [enabled, setEnabled] = useState(initial?.enabled ?? false);
+  const [label, setLabel] = useState(initial?.label ?? "");
+  const [opensAt, setOpensAt] = useState(toLocalInputValue(initial?.opensAt));
+  const [closesAt, setClosesAt] = useState(toLocalInputValue(initial?.closesAt));
+  const [capacity, setCapacity] = useState(
+    initial?.capacity ? String(initial.capacity) : "",
+  );
+  const [saving, setSaving] = useState(false);
+  const [rows, setRows] = useState<RegistrantRow[]>([]);
+  const [count, setCount] = useState(event.registrationCount ?? 0);
+  const [loadingRows, setLoadingRows] = useState(true);
+
+  const load = useCallback(async () => {
+    setLoadingRows(true);
+    try {
+      const response = await apiFetch(
+        `/api/admin/registrations?eventId=${encodeURIComponent(event.id)}`,
+        { cache: "no-store" },
+      );
+      const payload = (await response.json().catch(() => ({}))) as {
+        registrations?: RegistrantRow[];
+        registeredCount?: number;
+      };
+      if (response.ok && Array.isArray(payload.registrations)) {
+        setRows(payload.registrations);
+        setCount(payload.registeredCount ?? 0);
+      }
+    } catch {
+      // List is best-effort; the config form still saves.
+    } finally {
+      setLoadingRows(false);
+    }
+  }, [event.id]);
+
+  useEffect(() => {
+    queueMicrotask(() => void load());
+  }, [load]);
+
+  async function save(formEvent: FormEvent) {
+    formEvent.preventDefault();
+    if (saving) return;
+    setSaving(true);
+    const registration: RegistrationConfig = {
+      enabled,
+      label: label.trim() || undefined,
+      opensAt: opensAt ? new Date(opensAt).toISOString() : undefined,
+      closesAt: closesAt ? new Date(closesAt).toISOString() : undefined,
+      capacity: capacity.trim() ? Number(capacity) : undefined,
+    };
+    try {
+      const response = await apiFetch("/api/admin/events", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id: event.id, registration }),
+      });
+      const payload = (await response.json().catch(() => ({}))) as {
+        message?: string;
+      };
+      if (!response.ok) {
+        onNotice(payload.message ?? "Registration phase could not be saved.");
+        return;
+      }
+      onSaved(event.id, registration);
+      onNotice("Registration phase saved.");
+    } catch {
+      onNotice("Registration phase could not be saved. Check your connection.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Modal title={`Registration · ${event.title}`} onClose={onClose}>
+      <form onSubmit={(formEvent) => void save(formEvent)} className="space-y-4">
+        <label className="flex min-h-11 items-center gap-3 text-sm font-medium">
+          <input
+            type="checkbox"
+            className="size-5 shrink-0 accent-primary"
+            checked={enabled}
+            onChange={(change) => setEnabled(change.target.checked)}
+          />
+          Registration enabled — members must register to get a ticket and
+          check in
+        </label>
+        <Field
+          label="Phase label"
+          name="registration-label"
+          placeholder="e.g. Phase 1 · Early registration"
+          value={label}
+          onChange={setLabel}
+        />
+        <Field
+          label="Opens at (optional)"
+          name="registration-opens"
+          type="datetime-local"
+          placeholder=""
+          value={opensAt}
+          onChange={setOpensAt}
+        />
+        <Field
+          label="Closes at (optional)"
+          name="registration-closes"
+          type="datetime-local"
+          placeholder=""
+          value={closesAt}
+          onChange={setClosesAt}
+        />
+        <Field
+          label="Capacity (optional)"
+          name="registration-capacity"
+          type="number"
+          placeholder="Unlimited"
+          value={capacity}
+          onChange={setCapacity}
+        />
+        <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+          <Button
+            type="button"
+            variant="outline"
+            className="w-full sm:w-auto"
+            disabled={saving}
+            onClick={onClose}
+          >
+            Cancel
+          </Button>
+          <Button type="submit" className="w-full sm:w-auto" disabled={saving}>
+            {saving ? <Spinner /> : null}
+            {saving ? "Saving…" : "Save phase"}
+          </Button>
+        </div>
+      </form>
+
+      <div className="mt-6 border-t pt-5">
+        <p className="text-xs font-bold uppercase tracking-[0.2em] text-muted-foreground">
+          Registrants · {count} registered
+        </p>
+        {loadingRows ? (
+          <div className="mt-3 space-y-2" role="status" aria-label="Loading registrants">
+            <Skeleton className="h-11 w-full" />
+            <Skeleton className="h-11 w-full" />
+          </div>
+        ) : rows.length === 0 ? (
+          <p className="mt-2 text-sm text-muted-foreground">No registrations yet.</p>
+        ) : (
+          <ul className="mt-3 divide-y border">
+            {rows.map((row) => (
+              <li key={row.memberId} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-semibold">
+                    {row.name ?? row.memberId}
+                  </p>
+                  <p className="truncate text-xs text-muted-foreground">
+                    {[row.email, row.memberNumber, row.studentId]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </p>
+                </div>
+                <span
+                  className={`px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
+                    row.status === "registered"
+                      ? "bg-emerald-50 text-emerald-700"
+                      : "bg-secondary text-muted-foreground"
+                  }`}
+                >
+                  {row.status}
+                </span>
+                <span className="text-xs text-muted-foreground">
+                  {row.registeredAt ? formatTime(row.registeredAt) : ""}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
 function Overview({
   events,
   canManage,
@@ -949,6 +1337,11 @@ function Overview({
   onOpenPass,
   onOpenCheckin,
   operatorCapable,
+  registeredIds,
+  registrationBusyId,
+  onRegister,
+  onCancelRegistration,
+  ticketCount,
 }: {
   events: AttendanceEvent[];
   canManage: boolean;
@@ -958,12 +1351,20 @@ function Overview({
   onOpenPass: () => void;
   onOpenCheckin: (id: string) => void;
   operatorCapable?: boolean;
+  registeredIds?: Set<string>;
+  registrationBusyId?: string | null;
+  onRegister?: (event: AttendanceEvent) => void;
+  onCancelRegistration?: (event: AttendanceEvent) => void;
+  ticketCount?: number;
 }) {
   const active = events.find((event) => event.status === "OPEN");
   const firstName = (userLabel ?? "Member").split(/\s+/)[0];
 
   if (!canManage) {
     const openEvents = events.filter((event) => event.status === "OPEN");
+    const registrableEvents = events.filter(
+      (event) => event.status === "SCHEDULED" && event.registration?.enabled,
+    );
     return (
       <>
         <PageHeader
@@ -971,16 +1372,20 @@ function Overview({
           title={`Hello, ${firstName}`}
           description="Your events and pass, in one place."
         />
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Card className="p-5">
+        <div className="grid grid-cols-[minmax(0,1fr)] gap-4 sm:grid-cols-2">
+          <Card className="p-4 sm:p-5">
             <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-muted-foreground">My pass</p>
-            <p className="mt-2 text-sm text-muted-foreground">Your OnePass QR for event gates.</p>
+            <p className="mt-2 text-sm text-muted-foreground">
+              {ticketCount && ticketCount > 0
+                ? `${ticketCount} event ticket${ticketCount === 1 ? "" : "s"} ready.`
+                : "Your OnePass QR for event gates."}
+            </p>
             <Button type="button" className="mt-4 w-full sm:w-auto" onClick={onOpenPass}>
-              <IdentificationCard size={16} /> Show my pass
+              <IdentificationCard size={16} /> {ticketCount ? "View my tickets" : "Show my pass"}
             </Button>
           </Card>
           {operatorCapable && (
-            <Card className="p-5">
+            <Card className="p-4 sm:p-5">
               <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-muted-foreground">Check-in</p>
               <p className="mt-2 text-sm text-muted-foreground">
                 {openEvents.length > 0
@@ -1006,6 +1411,15 @@ function Overview({
                   <p className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground">
                     <MapPin size={13} /> {event.venue} · {event.time}
                   </p>
+                  {onRegister && onCancelRegistration && (
+                    <RegistrationAction
+                      event={event}
+                      registered={registeredIds?.has(event.id) ?? false}
+                      busy={registrationBusyId === event.id}
+                      onRegister={onRegister}
+                      onCancel={onCancelRegistration}
+                    />
+                  )}
                 </div>
                 <Status status={event.status} />
                 {operatorCapable ? (
@@ -1020,6 +1434,33 @@ function Overview({
               </div>
             ))}
           </div>
+        )}
+        {registrableEvents.length > 0 && (
+          <>
+            <h2 className="mb-3 mt-8 text-base font-bold">Upcoming events</h2>
+            <div className="space-y-3">
+              {registrableEvents.map((event) => (
+                <div key={event.id} className="flex flex-wrap items-center gap-3 border border-l-4 border-l-blue-500 bg-card px-4 py-3">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-semibold">{event.title}</p>
+                    <p className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground">
+                      <MapPin size={13} /> {event.venue} · {event.time}
+                    </p>
+                    {onRegister && onCancelRegistration && (
+                      <RegistrationAction
+                        event={event}
+                        registered={registeredIds?.has(event.id) ?? false}
+                        busy={registrationBusyId === event.id}
+                        onRegister={onRegister}
+                        onCancel={onCancelRegistration}
+                      />
+                    )}
+                  </div>
+                  <Status status={event.status} />
+                </div>
+              ))}
+            </div>
+          </>
         )}
       </>
     );
@@ -1110,6 +1551,11 @@ function EventsView({
   onDeleteRequest,
   pendingStatusId,
   onInviteRequest,
+  registeredIds,
+  registrationBusyId,
+  onRegister,
+  onCancelRegistration,
+  onRegistrationRequest,
 }: {
   events: AttendanceEvent[];
   search: string;
@@ -1121,6 +1567,11 @@ function EventsView({
   onDeleteRequest: (event: AttendanceEvent) => void;
   pendingStatusId: string | null;
   onInviteRequest: (event: AttendanceEvent) => void;
+  registeredIds?: Set<string>;
+  registrationBusyId?: string | null;
+  onRegister?: (event: AttendanceEvent) => void;
+  onCancelRegistration?: (event: AttendanceEvent) => void;
+  onRegistrationRequest?: (event: AttendanceEvent) => void;
 }) {
   return (
     <>
@@ -1178,6 +1629,24 @@ function EventsView({
                     </span>
                   ))}
                 </div>
+                {canManage ? (
+                  <p className="mt-3 text-xs text-muted-foreground">
+                    {event.registration?.enabled
+                      ? `${event.registration.label ?? "Registration"} · ${event.registrationCount ?? 0} registered`
+                      : "Registration off"}
+                  </p>
+                ) : (
+                  onRegister &&
+                  onCancelRegistration && (
+                    <RegistrationAction
+                      event={event}
+                      registered={registeredIds?.has(event.id) ?? false}
+                      busy={registrationBusyId === event.id}
+                      onRegister={onRegister}
+                      onCancel={onCancelRegistration}
+                    />
+                  )
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 {event.status === "OPEN" && (
@@ -1200,6 +1669,17 @@ function EventsView({
                     <option>PAUSED</option>
                     <option>CLOSED</option>
                   </select>
+                )}
+                {canManage && onRegistrationRequest && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label={`Registration phase for ${event.title}`}
+                    onClick={() => onRegistrationRequest(event)}
+                  >
+                    <ClipboardText size={17} />
+                  </Button>
                 )}
                 {canManage && (
                   <Button
@@ -1741,27 +2221,56 @@ function PassView({
   userLabel,
   memberNumber,
   qrPayload,
+  tickets,
 }: {
   userLabel?: string;
   memberNumber?: string;
   qrPayload?: string;
+  tickets?: MyTicket[];
 }) {
+  const hasTickets = Boolean(tickets && tickets.length > 0);
   return (
     <>
       <PageHeader
         eyebrow="AdminShell · My Pass"
-        title="Your OnePass digital pass"
+        title={hasTickets ? "Your event tickets" : "Your OnePass digital pass"}
         description="Present at the gate. Operators scan, OnePass verifies."
       />
-      <div className="mx-auto w-full max-w-3xl">
-        <EventTicket
-          title="ICS Member Digital ID"
-          holderName={userLabel ?? "Signed-in member"}
-          memberNumber={memberNumber}
-          meta="Navotas Polytechnic College"
-          qrValue={qrPayload}
-        />
-      </div>
+      {hasTickets ? (
+        <div className="mx-auto w-full max-w-3xl space-y-8">
+          {tickets!.map((ticket) => (
+            <div key={ticket.eventId} className="min-w-0">
+              <EventTicket
+                title={ticket.title}
+                holderName={userLabel ?? "Signed-in member"}
+                memberNumber={memberNumber}
+                meta={[ticket.venue, ticket.phase ?? "Registered"]
+                  .filter(Boolean)
+                  .join(" · ")}
+                qrValue={qrPayload}
+              />
+              <p className="mt-2 text-xs text-muted-foreground">
+                Registered {ticket.registeredAt ? formatTime(ticket.registeredAt) : ""}
+                {ticket.status ? ` · Event ${ticket.status.toLowerCase()}` : ""}
+              </p>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="mx-auto w-full max-w-3xl">
+          <EventTicket
+            title="ICS Member Digital ID"
+            holderName={userLabel ?? "Signed-in member"}
+            memberNumber={memberNumber}
+            meta="Navotas Polytechnic College"
+            qrValue={qrPayload}
+          />
+          <div className="mt-5 border bg-muted/50 px-4 py-3 text-sm text-muted-foreground" role="status">
+            No event tickets yet. Register for an event from the Events tab —
+            its ticket will appear here.
+          </div>
+        </div>
+      )}
       {!qrPayload && (
         <div className="mt-5 flex flex-wrap items-center gap-3 border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950" role="status">
           <WarningCircle size={18} className="shrink-0" />
@@ -1954,7 +2463,7 @@ function SettingsView({
           title="Your account"
           description="Your OnePass identity in this app."
         />
-        <Card className="p-5">
+        <Card className="p-4 sm:p-5">
           <div className="flex flex-wrap items-center gap-4">
             {userPhoto ? (
               // eslint-disable-next-line @next/next/no-img-element
@@ -1968,31 +2477,30 @@ function SettingsView({
               <p className="truncate text-lg font-bold">{userLabel ?? "Signed-in member"}</p>
               <p className="truncate text-sm text-muted-foreground">{email ?? "OnePass account"}</p>
             </div>
-            <Button asChild variant="outline" size="sm">
-              <a href="/api/auth/onepass/logout">Sign out</a>
-            </Button>
           </div>
-          <dl className="mt-5 grid gap-x-8 gap-y-3 border-t pt-5 sm:grid-cols-2">
+          <dl className="mt-5 grid grid-cols-[minmax(0,1fr)] gap-x-8 gap-y-4 border-t pt-5 sm:grid-cols-2">
             {accountRows
               .filter(([, value]) => value)
               .map(([label, value]) => (
-                <div key={label} className="flex items-baseline justify-between gap-4 text-sm">
-                  <dt className="shrink-0 text-muted-foreground">{label}</dt>
-                  <dd className="min-w-0 truncate font-medium">{value}</dd>
+                <div key={label} className="min-w-0">
+                  <dt className="text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+                    {label}
+                  </dt>
+                  <dd className="mt-0.5 text-sm font-medium break-all">{value}</dd>
                 </div>
               ))}
           </dl>
         </Card>
 
-        <div className="mt-4 grid gap-4 sm:grid-cols-2">
-          <Card className="p-5">
+        <div className="mt-4 grid grid-cols-[minmax(0,1fr)] gap-4 sm:grid-cols-2">
+          <Card className="p-4 sm:p-5">
             <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-muted-foreground">My pass</p>
             <p className="mt-2 text-sm text-muted-foreground">Your scannable OnePass QR for event gates.</p>
             <Button type="button" className="mt-4 w-full sm:w-auto" onClick={onOpenPass}>
               <IdentificationCard size={16} /> Show my pass
             </Button>
           </Card>
-          <Card className="p-5">
+          <Card className="p-4 sm:p-5">
             <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-muted-foreground">OnePass account</p>
             <p className="mt-2 text-sm text-muted-foreground">Connected apps, notifications, and privacy controls live in OnePass.</p>
             <Button asChild variant="outline" className="mt-4 w-full sm:w-auto">
@@ -2186,6 +2694,79 @@ function Metric({ label, value, detail }: { label: string; value: string; detail
       <p className="mt-3 text-3xl font-bold">{value}</p>
       <p className="mt-1 text-xs text-muted-foreground">{detail}</p>
     </Card>
+  );
+}
+
+function RegistrationAction({
+  event,
+  registered,
+  busy,
+  onRegister,
+  onCancel,
+}: {
+  event: AttendanceEvent;
+  registered: boolean;
+  busy: boolean;
+  onRegister: (event: AttendanceEvent) => void;
+  onCancel: (event: AttendanceEvent) => void;
+}) {
+  const config = event.registration;
+  if (!config?.enabled) return null;
+  const label = config.label ?? "Registration";
+  const phase = registrationPhase(event);
+
+  if (registered) {
+    return (
+      <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+        <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700">
+          <CheckCircle size={14} /> Registered
+          {config.label ? <span className="font-normal text-muted-foreground">· {label}</span> : null}
+        </span>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => onCancel(event)}
+          className="text-muted-foreground underline-offset-4 hover:text-destructive hover:underline disabled:opacity-50"
+        >
+          Cancel registration
+        </button>
+      </div>
+    );
+  }
+  if (phase === "upcoming") {
+    return (
+      <p className="mt-3 text-xs text-muted-foreground">
+        {label} opens {config.opensAt ? formatTime(config.opensAt) : "soon"}.
+      </p>
+    );
+  }
+  if (phase === "closed") {
+    return (
+      <p className="mt-3 text-xs text-muted-foreground">
+        Registration closed
+        {config.closesAt ? ` · ended ${formatTime(config.closesAt)}` : ""}.
+      </p>
+    );
+  }
+  if (registrationIsFull(event)) {
+    return (
+      <p className="mt-3 text-xs font-semibold text-destructive">
+        Registration full
+        {typeof config.capacity === "number" ? ` (${config.capacity} seats)` : ""}.
+      </p>
+    );
+  }
+  return (
+    <div className="mt-3 flex flex-wrap items-center gap-2">
+      <Button type="button" size="sm" disabled={busy} onClick={() => onRegister(event)}>
+        <ClipboardText size={15} /> {busy ? "Registering…" : "Register for this event"}
+      </Button>
+      <span className="text-xs text-muted-foreground">
+        {label}
+        {config.closesAt ? ` · until ${formatTime(config.closesAt)}` : ""}
+        {typeof config.capacity === "number" ? ` · ${config.capacity} seats` : ""}
+      </span>
+    </div>
   );
 }
 

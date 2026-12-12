@@ -334,8 +334,8 @@ function LandingPage({
         />
         <div className="absolute inset-0 -z-10 bg-gradient-to-b from-neutral-950/85 via-neutral-950/70 to-neutral-950" />
         <div className="absolute inset-0 -z-10 bg-gradient-to-r from-neutral-950/60 via-transparent to-transparent" />
-        <div className="mx-auto grid max-w-6xl items-center gap-10 px-4 py-16 sm:px-6 sm:py-20 lg:grid-cols-[1.05fr_.95fr] lg:gap-16 lg:px-10 lg:py-24">
-          <div className="self-center">
+        <div className="mx-auto grid max-w-6xl grid-cols-[minmax(0,1fr)] items-center gap-10 px-4 py-16 sm:px-6 sm:py-20 lg:grid-cols-[1.05fr_.95fr] lg:gap-16 lg:px-10 lg:py-24">
+          <div className="min-w-0 self-center">
             <p className="mb-5 text-[11px] font-bold uppercase tracking-[0.28em] text-red-300 sm:text-xs">
               Campus operations platform
             </p>
@@ -357,7 +357,7 @@ function LandingPage({
             </div>
           </div>
 
-          <div>
+          <div className="min-w-0">
             <EventTicket
               title="Freshers Orientation"
               holderName="ICS Member"

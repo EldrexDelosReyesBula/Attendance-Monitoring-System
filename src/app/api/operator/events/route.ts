@@ -5,10 +5,12 @@ import { bearerToken, errorResponse, unauthorized } from "@/lib/server/http";
 import { verifyOnePassToken } from "@/lib/server/onepass-auth";
 
 /**
- * Minimal open-event list for event operators (who are not administrators
- * and therefore cannot call /api/admin/events). Any authenticated OnePass
- * user may read it; it exposes only public event fields needed to pick a
- * check-in event.
+ * Minimal event list for operators and members (who are not
+ * administrators and therefore cannot call /api/admin/events). Any
+ * authenticated OnePass user may read it; it exposes only public event
+ * fields. Includes SCHEDULED events so members can register during an
+ * event's registration phase before the event opens; the check-in UI
+ * filters to OPEN on its own.
  */
 export async function GET(request: NextRequest) {
   await connection();
@@ -20,7 +22,7 @@ export async function GET(request: NextRequest) {
     const { firestore } = getFirebaseAdmin();
     const snapshot = await firestore
       .collection("events")
-      .where("status", "==", "OPEN")
+      .where("status", "in", ["SCHEDULED", "OPEN"])
       .limit(100)
       .get();
 
@@ -35,6 +37,14 @@ export async function GET(request: NextRequest) {
           enabledModes: Array.isArray(data.enabledModes)
             ? data.enabledModes.map(String)
             : ["QR_SCAN"],
+          registration:
+            data.registration && typeof data.registration === "object"
+              ? data.registration
+              : undefined,
+          registrationCount:
+            typeof data.registrationCount === "number"
+              ? data.registrationCount
+              : 0,
           createdAt: typeof data.createdAt === "string" ? data.createdAt : undefined,
         };
       })

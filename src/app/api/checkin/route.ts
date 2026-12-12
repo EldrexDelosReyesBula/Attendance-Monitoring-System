@@ -7,11 +7,16 @@ import {
   conflict,
   errorResponse,
   fetchSignal,
+  HttpError,
   notFound,
   readJson,
   upstreamError,
 } from "@/lib/server/http";
 import { getOnePassIssuer, requireOperator } from "@/lib/server/onepass-auth";
+import {
+  findRegistration,
+  storedRegistrationConfig,
+} from "@/lib/server/registration";
 import type { CheckInRequest } from "@/types/attendance";
 
 function isSafeFirestoreId(value: string): boolean {
@@ -135,10 +140,51 @@ export async function POST(request: NextRequest) {
         ? String(verified.display_name ?? verified.name).slice(0, 80)
         : null;
 
+    // Registration-gated events: only registered members may check in.
+    // The ticket is the presentation surface; this is the enforcement.
+    const registrationConfig = storedRegistrationConfig(
+      eventSnapshot.get("registration"),
+    );
+    let matchedRegistration: Awaited<
+      ReturnType<typeof findRegistration>
+    > = null;
+    if (registrationConfig.enabled) {
+      matchedRegistration = await findRegistration(
+        firestore,
+        eventId,
+        memberId,
+      );
+      if (!matchedRegistration || matchedRegistration.status !== "registered") {
+        return NextResponse.json(
+          {
+            error: "not_registered",
+            message:
+              "This member is not registered for this event. Register first, then scan the event ticket.",
+          },
+          { status: 422 },
+        );
+      }
+    }
+
     const attendanceReference = firestore.doc(
       `events/${eventId}/attendance/${memberId}`,
     );
     await firestore.runTransaction(async (transaction) => {
+      if (matchedRegistration) {
+        const freshRegistration = await transaction.get(
+          matchedRegistration.ref,
+        );
+        if (
+          !freshRegistration.exists ||
+          freshRegistration.get("status") !== "registered"
+        ) {
+          throw new HttpError(
+            422,
+            "not_registered",
+            "This member is not registered for this event. Register first, then scan the event ticket.",
+          );
+        }
+      }
       const existing = await transaction.get(attendanceReference);
       if (existing.exists) {
         throw conflict(

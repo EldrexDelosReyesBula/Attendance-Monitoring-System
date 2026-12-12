@@ -16,6 +16,7 @@ import {
   readJson,
 } from "@/lib/server/http";
 import { requireAdmin } from "@/lib/server/onepass-auth";
+import { sanitizeRegistration } from "@/lib/server/registration";
 import type { AttendanceEvent, CheckInMethod, EventStatus } from "@/types/attendance";
 
 const STATUSES: EventStatus[] = ["DRAFT", "SCHEDULED", "OPEN", "PAUSED", "CLOSED"];
@@ -106,6 +107,8 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const registration = sanitizeRegistration(body.registration);
+
     const { firestore } = getFirebaseAdmin();
     const event: Omit<AttendanceEvent, "id"> = {
       title,
@@ -114,6 +117,7 @@ export async function POST(request: NextRequest) {
       enabledModes,
       schedule: sanitizeSchedule(body.schedule),
       geofence: sanitizeGeofence(body.geofence),
+      ...(registration ? { registration, registrationCount: 0 } : {}),
       createdByAdminId: String(claims.sub),
       createdAt: new Date().toISOString(),
     };
@@ -162,13 +166,21 @@ export async function POST(request: NextRequest) {
 export async function PATCH(request: NextRequest) {
   try {
     await requireAdmin(bearerToken(request));
-    const body = await readJson<{ id?: unknown; status?: unknown }>(request);
+    const body = await readJson<{
+      id?: unknown;
+      status?: unknown;
+      registration?: unknown;
+    }>(request);
     const id = cleanString(body.id, 256);
     const status = STATUSES.includes(body.status as EventStatus)
       ? (body.status as EventStatus)
       : undefined;
-    if (!id || !status) {
-      throw badRequest("invalid_request", "id and a valid status are required");
+    const registration = sanitizeRegistration(body.registration);
+    if (!id || (!status && !registration)) {
+      throw badRequest(
+        "invalid_request",
+        "id plus a valid status and/or registration config are required",
+      );
     }
 
     const { firestore } = getFirebaseAdmin();
@@ -176,7 +188,20 @@ export async function PATCH(request: NextRequest) {
     const current = await reference.get();
     if (!current.exists) throw notFound("Event not found");
 
-    await reference.update({ status, updatedAt: new Date().toISOString() });
+    await reference.update({
+      ...(status ? { status } : {}),
+      // Replacing the whole config; preserve the maintained counter.
+      ...(registration
+        ? {
+            registration,
+            registrationCount:
+              typeof current.get("registrationCount") === "number"
+                ? current.get("registrationCount")
+                : 0,
+          }
+        : {}),
+      updatedAt: new Date().toISOString(),
+    });
 
     if (status === "OPEN" && current.get("status") !== "OPEN") {
       // Broadcast to every connected member (notification.send consent +
@@ -194,7 +219,11 @@ export async function PATCH(request: NextRequest) {
       });
       await pushDashboardMetrics(firestore).catch(() => undefined);
     }
-    return NextResponse.json({ id, status });
+    return NextResponse.json({
+      id,
+      ...(status ? { status } : {}),
+      ...(registration ? { registration } : {}),
+    });
   } catch (error) {
     return errorResponse(error);
   }
@@ -219,18 +248,21 @@ export async function DELETE(request: NextRequest) {
     }
 
     const attendance = await reference.collection("attendance").get();
-    for (let i = 0; i < attendance.docs.length; i += 400) {
+    const registrations = await reference.collection("registrations").get();
+    const children = [...attendance.docs, ...registrations.docs];
+    for (let i = 0; i < children.length; i += 400) {
       const batch = firestore.batch();
-      attendance.docs.slice(i, i + 400).forEach((doc) => batch.delete(doc.ref));
-      batch.delete(reference);
+      children.slice(i, i + 400).forEach((doc) => batch.delete(doc.ref));
+      if (i + 400 >= children.length) batch.delete(reference);
       await batch.commit();
     }
-    if (attendance.empty) await reference.delete();
+    if (children.length === 0) await reference.delete();
 
     return NextResponse.json({
       ok: true,
       id,
       deletedAttendance: attendance.size,
+      deletedRegistrations: registrations.size,
     });
   } catch (error) {
     return errorResponse(error);

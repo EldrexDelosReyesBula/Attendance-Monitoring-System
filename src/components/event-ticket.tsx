@@ -106,7 +106,7 @@ export function EventTicket({
   }
 
   return (
-    <div className={cn("w-full", className)}>
+    <div className={cn("w-full min-w-0", className)}>
       <div
         ref={boxRef}
         role="button"
@@ -189,13 +189,13 @@ export function EventTicket({
                 </div>
                 <div className="mt-auto">
                   <p
-                    className="font-black uppercase leading-[0.98] tracking-tight text-neutral-50"
+                    className="font-black uppercase leading-[0.98] tracking-tight break-words text-neutral-50 [overflow-wrap:anywhere]"
                     style={{ fontSize: nameFontSize }}
                   >
                     {holderName}
                   </p>
                   <p
-                    className="mt-2 uppercase tracking-[0.18em] text-neutral-300"
+                    className="mt-2 max-w-full truncate uppercase tracking-[0.18em] text-neutral-300"
                     style={{ fontSize: smallFontSize }}
                   >
                     {meta ?? "Navotas Polytechnic College"}
