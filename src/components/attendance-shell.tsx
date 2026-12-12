@@ -6,6 +6,7 @@ import {
   CheckCircle,
   CircleNotch,
   ClipboardText,
+  DotsThree,
   Gear,
   House,
   IdentificationCard,
@@ -274,11 +275,16 @@ export function AttendanceShell({
     reportShellHeight();
   }, [view, events.length, loading]);
 
-  // Keep the active mobile tab visible in the scrollable tab bar.
-  useEffect(() => {
-    const tab = document.querySelector<HTMLElement>(`[data-nav-tab="${view}"]`);
-    tab?.scrollIntoView({ block: "nearest", inline: "center", behavior: "smooth" });
-  }, [view]);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const primaryNavIds: View[] = isAdmin
+    ? ["overview", "events", "check-in"]
+    : operatorCapable
+      ? ["overview", "check-in", "pass"]
+      : ["overview", "pass", "settings"];
+  const primaryNav = visibleNav.filter((item) => primaryNavIds.includes(item.id));
+  const moreNav = visibleNav.filter((item) => !primaryNavIds.includes(item.id));
+  const navLabel = (id: View, label: string) =>
+    id === "settings" && !isAdmin ? "Account" : label;
 
   const loadEvents = useCallback(async () => {
     setLoading(true);
@@ -480,22 +486,6 @@ export function AttendanceShell({
 
       <div className="flex w-full">
         <aside className="sticky top-16 hidden h-[calc(100dvh-4rem)] w-64 shrink-0 flex-col border-r bg-card lg:flex">
-          <div className="flex items-center gap-3 px-5 pb-2 pt-6">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src="https://eldrex.neocities.org/logo/inventory/logo-2.jpg"
-              alt=""
-              className="size-10 border object-cover"
-            />
-            <div className="min-w-0">
-              <p className="text-[13px] font-bold leading-snug">
-                Attendance Monitoring System
-              </p>
-              <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-muted-foreground">
-                ICS · OnePass AdminShell
-              </p>
-            </div>
-          </div>
           <nav aria-label="Attendance navigation" className="flex-1 space-y-1 px-3 py-5">
             {visibleNav.map(({ id, label, icon: Icon }) => (
               <button
@@ -514,33 +504,10 @@ export function AttendanceShell({
               </button>
             ))}
           </nav>
-          <div className="border-t px-5 py-4">
-            <p className="truncate text-xs font-medium">{userLabel ?? "Signed in"}</p>
-            <p className="mt-0.5 text-[11px] uppercase tracking-[0.18em] text-muted-foreground">
-              {roleLabel ?? "Member"}
-            </p>
-          </div>
         </aside>
 
-        <main className="min-w-0 flex-1 px-4 py-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:px-8 sm:py-9 sm:pb-[max(2.25rem,env(safe-area-inset-bottom))]">
+        <main className="min-w-0 flex-1 px-4 pb-24 pt-6 sm:px-8 sm:pt-9 lg:pb-9">
           <div className="mx-auto max-w-6xl">
-            <div className="mb-6 flex snap-x gap-1 overflow-x-auto border bg-card p-1 [scrollbar-width:none] lg:hidden [&::-webkit-scrollbar]:hidden">
-              {visibleNav.map(({ id, label, icon: Icon }) => (
-                <button
-                  key={id}
-                  type="button"
-                  data-nav-tab={id}
-                  onClick={() => setView(id)}
-                  className={`flex min-h-11 shrink-0 snap-start items-center gap-1.5 whitespace-nowrap px-3 text-xs font-semibold ${
-                    view === id ? "bg-primary text-white" : "text-muted-foreground"
-                  }`}
-                  aria-current={view === id ? "page" : undefined}
-                >
-                  <Icon size={16} />
-                  {id === "settings" && !isAdmin ? "Account" : label}
-                </button>
-              ))}
-            </div>
 
             {inviteBanner && !inviteDismissed && (
               <div className="mb-6 flex flex-wrap items-center gap-3 border border-l-4 border-l-emerald-500 bg-card px-4 py-3">
@@ -709,6 +676,80 @@ export function AttendanceShell({
           onNotice={setNotice}
         />
       )}
+
+      {/* Mobile bottom navigation: 3 primaries + More sheet */}
+      <nav
+        aria-label="Mobile navigation"
+        className="fixed inset-x-0 bottom-0 z-30 border-t bg-card pb-[env(safe-area-inset-bottom)] lg:hidden"
+      >
+        {moreOpen && moreNav.length > 0 && (
+          <>
+            <button
+              type="button"
+              aria-label="Close menu"
+              className="fixed inset-0 z-0"
+              onClick={() => setMoreOpen(false)}
+            />
+            <div className="relative z-10 border-b bg-card shadow-[0_-8px_30px_rgba(0,0,0,0.12)]">
+              {moreNav.map(({ id, label, icon: Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => {
+                    setView(id);
+                    setMoreOpen(false);
+                  }}
+                  className={`flex min-h-12 w-full items-center gap-3 px-5 text-sm font-medium ${
+                    view === id ? "text-primary" : "text-foreground"
+                  }`}
+                  aria-current={view === id ? "page" : undefined}
+                >
+                  <Icon size={20} />
+                  {navLabel(id, label)}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+        <div className="relative z-10 flex">
+          {primaryNav.map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => {
+                setView(id);
+                setMoreOpen(false);
+              }}
+              className={`flex min-h-16 flex-1 flex-col items-center justify-center gap-1 px-1 text-[11px] font-semibold ${
+                view === id
+                  ? "text-primary shadow-[inset_0_3px_0_var(--primary)]"
+                  : "text-muted-foreground"
+              }`}
+              aria-current={view === id ? "page" : undefined}
+            >
+              <Icon size={21} />
+              {navLabel(id, label)}
+            </button>
+          ))}
+          {moreNav.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setMoreOpen((open) => !open)}
+              aria-expanded={moreOpen}
+              className={`flex min-h-16 flex-1 flex-col items-center justify-center gap-1 px-1 text-[11px] font-semibold ${
+                moreNav.some((item) => item.id === view)
+                  ? "text-primary shadow-[inset_0_3px_0_var(--primary)]"
+                  : moreOpen
+                    ? "text-foreground"
+                    : "text-muted-foreground"
+              }`}
+            >
+              <DotsThree size={21} />
+              More
+            </button>
+          )}
+        </div>
+      </nav>
     </div>
   );
 }
