@@ -1,48 +1,133 @@
-import { NextRequest, NextResponse } from "next/server";
+import { connection, NextRequest, NextResponse } from "next/server";
 
-import { errorResponse } from "@/lib/server/http";
-import { oauthConfig } from "@/lib/server/oauth";
+import { errorResponse, fetchSignal, HttpError } from "@/lib/server/http";
+import {
+  ACCESS_TOKEN_COOKIE,
+  OAUTH_STATE_COOKIE,
+  oauthConfig,
+  PKCE_VERIFIER_COOKIE,
+  REFRESH_TOKEN_COOKIE,
+  REFRESH_TOKEN_COOKIE_MAX_AGE,
+  sessionCookieOptions,
+} from "@/lib/server/oauth";
 
-export async function GET(request: NextRequest) {
-  try {
-    const code = request.nextUrl.searchParams.get("code");
-    const state = request.nextUrl.searchParams.get("state");
-    const expectedState = request.cookies.get("onepass_oauth_state")?.value;
-    const verifier = request.cookies.get("onepass_pkce_verifier")?.value;
-    if (!code || !state || !expectedState || state !== expectedState || !verifier) {
-      return NextResponse.json({ error: "invalid_oauth_state", message: "The OnePass sign-in response could not be verified" }, { status: 400 });
-    }
-
-    const config = oauthConfig();
-    const tokenResponse = await fetch(config.tokenUrl, {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
-      body: new URLSearchParams({
-        grant_type: "authorization_code",
-        code,
-        redirect_uri: config.redirectUri,
-        client_id: config.clientId,
-        ...(process.env.ONEPASS_OIDC_CLIENT_SECRET ? { client_secret: process.env.ONEPASS_OIDC_CLIENT_SECRET } : {}),
-        code_verifier: verifier,
-      }),
-      cache: "no-store",
-    });
-    if (!tokenResponse.ok) return NextResponse.json({ error: "oauth_token_exchange_failed", message: "OnePass did not issue an access token" }, { status: 502 });
-    const tokens = (await tokenResponse.json()) as { access_token?: string; expires_in?: number };
-    if (!tokens.access_token) return NextResponse.json({ error: "oauth_token_exchange_failed", message: "OnePass returned no access token" }, { status: 502 });
-
-    const response = NextResponse.redirect(new URL("/", request.url));
-    response.cookies.delete("onepass_oauth_state");
-    response.cookies.delete("onepass_pkce_verifier");
-    response.cookies.set("onepass_access_token", tokens.access_token, {
+function redirectWithError(request: NextRequest, code: string) {
+  const response = NextResponse.redirect(
+    new URL(`/?auth_error=${encodeURIComponent(code)}`, request.url),
+  );
+  // Expire the one-time OAuth cookies on every callback outcome.
+  for (const name of [OAUTH_STATE_COOKIE, PKCE_VERIFIER_COOKIE]) {
+    response.cookies.set(name, "", {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",
       sameSite: "lax",
-      maxAge: Math.max(60, Math.min(tokens.expires_in ?? 3600, 3600)),
+      maxAge: 0,
       path: "/",
     });
+  }
+  return response;
+}
+
+export async function GET(request: NextRequest) {
+  await connection();
+  try {
+    const searchParams = request.nextUrl.searchParams;
+    const providerError = searchParams.get("error");
+    if (providerError) {
+      // e.g. access_denied when the student declines consent.
+      const safeCode = /^[a-z_]{3,40}$/.test(providerError)
+        ? providerError
+        : "oauth_failed";
+      return redirectWithError(request, safeCode);
+    }
+
+    const code = searchParams.get("code");
+    const state = searchParams.get("state");
+    const expectedState = request.cookies.get(OAUTH_STATE_COOKIE)?.value;
+    const verifier = request.cookies.get(PKCE_VERIFIER_COOKIE)?.value;
+    if (!code || !state || !expectedState || state !== expectedState || !verifier) {
+      return redirectWithError(request, "invalid_oauth_state");
+    }
+
+    const config = oauthConfig();
+    let tokenResponse: Response;
+    try {
+      tokenResponse = await fetch(config.tokenUrl, {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          accept: "application/json",
+        },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          code,
+          redirect_uri: config.redirectUri,
+          client_id: config.clientId,
+          ...(process.env.ONEPASS_OIDC_CLIENT_SECRET
+            ? { client_secret: process.env.ONEPASS_OIDC_CLIENT_SECRET }
+            : {}),
+          code_verifier: verifier,
+        }),
+        cache: "no-store",
+        ...fetchSignal(15_000),
+      });
+    } catch {
+      return redirectWithError(request, "oauth_token_exchange_failed");
+    }
+    if (!tokenResponse.ok) {
+      const rawBody = await tokenResponse.text().catch(() => "");
+      console.error(
+        "OnePass token exchange failed",
+        tokenResponse.status,
+        rawBody.slice(0, 200),
+      );
+      // Surface stable upstream codes (redirect_uri_mismatch, invalid_scope,
+      // invalid_client, …) so the landing page can tell the user which
+      // console setting to fix. Allowlisted shape only.
+      const upstreamError = /"(?:error)"\s*:\s*"([a-z_]+)"/.exec(rawBody)?.[1];
+      if (upstreamError && /^[a-z_]{3,40}$/.test(upstreamError)) {
+        return redirectWithError(request, upstreamError);
+      }
+      return redirectWithError(request, "oauth_token_exchange_failed");
+    }
+    const tokens = (await tokenResponse.json().catch(() => null)) as {
+      access_token?: string;
+      refresh_token?: string;
+      expires_in?: number;
+    } | null;
+    if (!tokens?.access_token) {
+      return redirectWithError(request, "oauth_token_exchange_failed");
+    }
+
+    const response = NextResponse.redirect(new URL("/", request.url));
+    for (const name of [OAUTH_STATE_COOKIE, PKCE_VERIFIER_COOKIE]) {
+      response.cookies.set(name, "", {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === "production",
+        sameSite: "lax",
+        maxAge: 0,
+        path: "/",
+      });
+    }
+    response.cookies.set(
+      ACCESS_TOKEN_COOKIE,
+      tokens.access_token,
+      sessionCookieOptions(
+        Math.max(60, Math.min(tokens.expires_in ?? 3600, 3600)),
+      ),
+    );
+    if (tokens.refresh_token) {
+      response.cookies.set(
+        REFRESH_TOKEN_COOKIE,
+        tokens.refresh_token,
+        sessionCookieOptions(REFRESH_TOKEN_COOKIE_MAX_AGE),
+      );
+    }
     return response;
   } catch (error) {
+    if (error instanceof HttpError) {
+      return redirectWithError(request, error.code);
+    }
     return errorResponse(error);
   }
 }

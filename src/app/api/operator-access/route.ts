@@ -1,23 +1,45 @@
-import { NextRequest, NextResponse } from "next/server";
+import { connection, NextRequest, NextResponse } from "next/server";
 
-import { errorResponse } from "@/lib/server/http";
-import { verifyOnePassToken } from "@/lib/server/onepass-auth";
+import {
+  badRequest,
+  bearerToken,
+  errorResponse,
+  unauthorized,
+} from "@/lib/server/http";
+import {
+  fetchOperatorAccess,
+  hasCheckinPermission,
+  verifyOnePassToken,
+} from "@/lib/server/onepass-auth";
 
 export async function GET(request: NextRequest) {
+  await connection();
   try {
-    const token = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ?? request.cookies.get("onepass_access_token")?.value ?? null;
-    if (!token) throw new Error("OnePass access token is required");
+    const token = bearerToken(request);
+    if (!token) throw unauthorized("OnePass access token is required");
     await verifyOnePassToken(token);
 
-    const issuer = process.env.ONEPASS_OIDC_ISSUER;
-    if (!issuer) throw new Error("OnePass OAuth is not configured");
-    const query = request.nextUrl.search;
-    const response = await fetch(`${issuer}/api/v1/operator-access${query}`, {
-      headers: { authorization: `Bearer ${token}` },
-      cache: "no-store",
+    const resourceType = request.nextUrl.searchParams.get("resource_type")?.trim();
+    const resourceId = request.nextUrl.searchParams.get("resource_id")?.trim();
+    if (!resourceType || !resourceId) {
+      throw badRequest(
+        "invalid_request",
+        "resource_type and resource_id query parameters are required",
+      );
+    }
+
+    const access = await fetchOperatorAccess(token, resourceId);
+    return NextResponse.json({
+      active: access.active,
+      permissions: access.permissions,
+      can_check_in: access.active && hasCheckinPermission(access.permissions),
+      scope_missing: access.scopeMissing,
+      resource_type: resourceType,
+      resource_id: resourceId,
+      hint: access.scopeMissing
+        ? "This sign-in lacks operator.access. Approve that scope for the app in the OnePass Developer Console, then sign out and back in."
+        : undefined,
     });
-    const payload = await response.json().catch(() => ({ error: "operator_access_request_failed" }));
-    return NextResponse.json(payload, { status: response.status });
   } catch (error) {
     return errorResponse(error);
   }

@@ -1,7 +1,10 @@
 # ICS Attendance Monitoring
 
-Temporary development workspace for the ICS Attendance Monitoring System. This is a
-separate Next.js application and does not modify the OnePass Laravel repository.
+Next.js application for ICS event attendance, integrated with OnePass for
+identity, operator authorization, QR verification, and notifications.
+Events and attendance are stored in Firestore; all privileged access runs
+through server-only API routes (browser Firestore access is denied by
+`firestore.rules`).
 
 ## Development
 
@@ -11,36 +14,117 @@ Copy-Item .env.local.example .env.local
 npm run dev
 ```
 
-The Firebase browser configuration is stored in `NEXT_PUBLIC_*` variables. These values
-identify the Firebase web app and are not server credentials. Firebase Admin credentials,
-OnePass OAuth credentials, and notification credentials must be added later as server-only
-environment variables and must never be committed.
+## Required configuration
 
-## Current status
+Copy `.env.local.example` to `.env.local` (or set the same variables in
+Vercel for production) and fill in:
 
-- Next.js App Router and TypeScript scaffolded.
-- Firebase client initialized for project `attendance-9c85e`.
-- Attendance UI loads events from Firebase through authenticated server routes and includes a real phone-camera QR scanner.
-- OnePass OAuth uses Authorization Code + PKCE and accepts the production callback at `/auth/callback`.
+1. **Firebase Admin credentials** (required — every data API returns 503
+   without them): Firebase Console → project `attendance-9c85e` →
+   Project settings → Service accounts → Generate new private key. Paste
+   the downloaded JSON as `FIREBASE_SERVICE_ACCOUNT_JSON`, or split it
+   into `FIREBASE_PROJECT_ID` + `FIREBASE_CLIENT_EMAIL` +
+   `FIREBASE_PRIVATE_KEY`. ADC (`GOOGLE_APPLICATION_CREDENTIALS`) also works.
+2. **OnePass OAuth client** (`ONEPASS_OIDC_CLIENT_ID` /
+   `ONEPASS_OIDC_CLIENT_SECRET`) from the OnePass Developer Console.
+3. **Callback URL registration**: `ONEPASS_REDIRECT_URI` must match a
+   redirect URI registered for this client in the OnePass Console,
+   exactly. For local development register
+   `http://localhost:3000/auth/callback`; for production register
+   `https://ics-attendance.vercel.app/auth/callback`. An unregistered URI
+   makes OnePass reject sign-in with `redirect_uri_mismatch` (HTTP 400).
+4. **`notification.send` scope** approved for the client (used by the
+   automated notifications via client-credentials grant).
+5. **`operator.access` + `offline_access` scopes** approved for the client
+   if non-admin event operators will sign in and sessions should survive
+   the 1-hour access-token lifetime. Sign-in scopes are intersected with
+   the client's approved scopes at runtime (see below), so sign-in keeps
+   working before approval and picks these up automatically afterwards;
+   override with `ONEPASS_OIDC_SCOPES` only if you know the client has
+   every listed scope approved.
+6. **Admin System designation** (OnePass App Governance) if administrator
+   notifications are used: without it OnePass rejects `admins`-audience
+   sends with `403 admin_tool_required`, even when
+   `admin.notification.send` is approved.
 
-## Server integration boundaries
+Never place `ONEPASS_OIDC_CLIENT_SECRET`, Firebase Admin credentials, or
+bearer tokens in `NEXT_PUBLIC_*` variables or browser code.
 
-- `GET /api/health` reports whether server integrations are configured without exposing secrets.
-- `GET/POST /api/admin/events` requires an administrator OnePass bearer token and Firebase Admin credentials.
-- `POST /api/checkin` requires an event-scoped OnePass operator token, calls the configured OnePass QR verifier, and uses a Firestore transaction to reject duplicate check-ins.
-- `PATCH /api/admin/events` persists event lifecycle changes through Firebase Admin.
-- `POST /api/notifications` proxies the caller's approved OnePass bearer token to the Notification API; it does not bypass notification scope or recipient preferences.
-- `GET /api/operator-access` checks event-scoped operator permissions against OnePass at request time.
-- Automated event and check-in notifications use the Attendance OAuth client’s server-only client credentials and the approved `notification.send` scope. Notifications are dispatched immediately from the event and check-in operations.
-- Firestore browser access is denied by `firestore.rules`; privileged access is server-only.
-- `src/lib/server/onepass-auth.ts` verifies OIDC tokens against the configured OnePass JWKS endpoint and fails closed when configuration is missing.
-- `src/lib/server/firebase-admin.ts` is server-only and never imports Admin credentials into browser bundles.
+## How authentication works
 
-Set the private variables in `.env.local` or the deployment provider from `.env.local.example` before enabling live writes. The public Firebase web values are not sufficient for privileged Firestore or Realtime Database operations.
+OnePass issues HS256 tokens and its published JWKS contains only an `oct`
+key id with no key material, so local JWT verification is impossible.
+Instead, every API request verifies the access token against the live
+`GET /oauth/userinfo` endpoint (which also reflects revocation/account
+status immediately). Administrator authorization reads the `role` /
+`is_admin` claims returned by userinfo. Errors are explicit: `401` =
+invalid/expired token, `403` = authenticated but not authorized, `503` =
+server integration not configured, `502` = OnePass unreachable.
+
+Sessions: the OAuth callback stores the access token (httpOnly cookie,
+≤1h) plus the refresh token (30 days; requires the `offline_access`
+scope). When an API call returns 401, the UI calls
+`POST /api/auth/onepass/refresh` once (concurrent calls share one
+refresh — refresh tokens rotate atomically) and retries. When the home
+page finds only an expired access token, it redirects to
+`GET /api/auth/onepass/refresh?next=/`, because a Server Component
+cannot write the rotated cookies. `GET /api/auth/onepass/logout`
+revokes the token at OnePass (best effort) and clears cookies.
+
+Sign-in scopes: the start route requests the desired set (`openid
+profile email student_id avatar notification.send operator.access
+offline_access`) **intersected with the scopes OnePass has approved
+for this client**, resolved live from `GET /api/v1/apps`. Requesting
+an unapproved scope makes OnePass reject `/oauth/authorize` with
+HTTP 403 for *everyone* (verified live), so the intersection is what
+allows admin/member sign-in to work before `operator.access` /
+`offline_access` are approved, and operator sign-in to light up
+automatically once they are. Set `ONEPASS_OIDC_SCOPES` to bypass.
+
+Roles: administrators are detected from the `role` / `is_admin` claims
+returned by `/oauth/userinfo`; anyone else is a member. Members who
+need check-in rights must additionally hold a OnePass Tool Operator
+assignment (`scan` or `manage_checkins` permission, event-scoped or
+tool-wide) — checked live on every check-in via
+`GET /api/v1/operator-access`, never cached in this app's database.
+
+## API summary
+
+- `GET /api/health` — runtime configuration probes (no secrets exposed);
+  `?probe=1` adds live OnePass lookups (approved scopes, sign-in scopes,
+  declared data-collection categories, last notification dispatch).
+- `POST /api/admin/onepass-sync` — administrator-only deep-integration
+  sync: declares data-collection categories (HMAC, numeric app id),
+  registers the CardShell card, pushes aggregate analytics + health.
+- `POST /api/onepass/webhook` — HMAC-verified OnePass webhook receiver;
+  data-deletion events delete this app's attendance records for the
+  member and acknowledge + confirm completion with OnePass.
+- `GET /api/notifications` — administrator-only recent dispatch outcomes.
+- `GET/POST/PATCH /api/admin/events` — administrator-only event management.
+  Create validates title/venue/enabledModes; PATCH returns 404 for unknown
+  events; `present` counts use Firestore aggregation.
+- `GET /api/operator/events` — any authenticated user; minimal list of OPEN
+  events for non-admin operators.
+- `POST /api/checkin` — event-scoped OnePass operator (or admin) token;
+  verifies the event exists, is OPEN, and has QR check-in enabled, then
+  calls the OnePass QR verifier (`ONEPASS_QR_VERIFIER_URL`, default
+  `{issuer}/api/v1/verify/organizer`) and writes attendance in a Firestore
+  transaction that rejects duplicates (409).
+- `GET /api/operator-access` — authenticated proxy to OnePass operator
+  permission checks (`resource_type` + `resource_id` required).
+- `POST /api/notifications` — administrator-only authorization; sends
+  server-to-server with this app's client-credentials token in the
+  declared `attendance` category.
+- Automated event/check-in notifications use the client's
+  client-credentials grant (`notification.send` scope), are claimed
+  atomically in Firestore (`notification_dispatches`) so retries never
+  double-send, and **never** fail the operation that triggered them.
 
 ## OnePass setup for the attendance group
 
-Register the deployed callback URL exactly as `https://ics-attendance.vercel.app/auth/callback` in the OnePass Developer Console. Set these server-only variables in Vercel or `.env.local`:
+Register the deployed callback URL exactly as
+`https://ics-attendance.vercel.app/auth/callback` in the OnePass Developer
+Console, and set these server-only variables in Vercel:
 
 ```env
 ONEPASS_OIDC_CLIENT_ID=op_live_client_...
@@ -51,8 +135,66 @@ ONEPASS_OIDC_AUTHORIZE_URL=https://onepass-gdbe.onrender.com/oauth/authorize
 ONEPASS_OIDC_TOKEN_URL=https://onepass-gdbe.onrender.com/oauth/token
 ONEPASS_REDIRECT_URI=https://ics-attendance.vercel.app/auth/callback
 ONEPASS_NOTIFICATION_SOURCE_APP=ICS Attendance
+FIREBASE_SERVICE_ACCOUNT_JSON={...service account key JSON...}
 ```
 
-Never place `ONEPASS_OIDC_CLIENT_SECRET`, Firebase Admin credentials, or bearer tokens in `NEXT_PUBLIC_*` variables or browser code. Rotate any secret that has been shared outside the deployment secret store before testing.
+Rotate any secret that has been shared outside the deployment secret store.
 
-The Attendance OAuth client must be active and include the approved `notification.send` scope. The app exchanges its client ID and secret for a short-lived client-credentials access token at runtime. No service token or cron secret is required.
+## OnePass Developer Console checklist (Attendance Monitoring System)
+
+The code cannot change console-side governance. For sign-in, operators,
+notifications, and data protection to fully work, an ICS admin must set
+the following on the **Attendance Monitoring System** OAuth client
+(`op_live_client_p4hw8vprap`, production, Full Identity). Sensitive
+changes on an approved app stage as pending config versions and apply
+only after administrator approval — submit them early.
+
+1. **Redirect URIs** (already present): `https://ics-attendance.vercel.app/auth/callback`.
+   Localhost (`http://localhost:3000/auth/callback`) is only allowed on a
+   sandbox client/environment; production clients require HTTPS callbacks.
+2. **Approved scopes**: keep `openid profile email student_id qr
+   notification.send admin.notification.send`, and **add `operator.access`
+   and `offline_access`** (sensitive; give justifications: tool-operator
+   event check-in, and refresh-token sessions respectively). Without
+   `offline_access` no refresh token is issued and sessions die after 1 h;
+   without `operator.access` non-admin operators cannot be authorized.
+   Adding `avatar` is optional (profile photos in the shell header).
+3. **Admin System designation**: designate the app as an approved Admin
+   System tool (App Governance). Without it, administrator-audience
+   notifications fail with `403 admin_tool_required` despite the
+   `admin.notification.send` scope being approved.
+4. **Notification categories** (tool manifest) — exactly:
+   ```json
+   [{"key":"attendance","title":"Attendance","description":"Attendance event and check-in notices","default":true}]
+   ```
+   Empty categories silently block every automated notification.
+5. **Tool Operator permissions** (tool manifest) — exactly:
+   ```json
+   ["scan","manage_checkins"]
+   ```
+   (If the editor requires objects, use
+   `[{"key":"scan","title":"Scan check-ins","description":"Scan member QR codes at event gates"},{"key":"manage_checkins","title":"Manage check-ins","description":"Manage event check-in operations"}]`.)
+   Only declared permissions can be assigned; removing one revokes it
+   effectively immediately. Assign operators (event-scoped or tool-wide)
+   in OnePass → Tool Operators; the account role does not change.
+6. **Compliance declarations**: fill the **Privacy policy URL** and
+   **Terms URL** (currently blank) and replace the placeholder DPO
+   contact (`privacy@app.example`) with a real monitored address.
+   `no_ads` / `no_tracking` / `no_data_resale` / `data_deletion_supported`
+   are already Yes.
+7. **Webhook URL**: `https://ics-attendance.vercel.app/api/onepass/webhook`
+   with data-deletion (and operator/token) events enabled. Deliveries are
+   HMAC-verified by `/api/onepass/webhook`, which deletes the member's
+   attendance records here and acknowledges + confirms with OnePass.
+8. **Data collection**: run **Settings → Sync with OnePass** in this app
+   (declares `attendance_records`, `operator_activity`,
+   `notification_dispatches` via HMAC). These declarations are
+   transparency metadata; the deletion flow above enforces them.
+9. **CardShell**: the sync registers the `attendance-overview` card as
+   pending — approve/order it at OnePass Admin → CardShell. Metrics push
+   (aggregates only) is separate and needs `admin.analytics.push` scope
+   approval or Admin System status; the HMAC push path works today.
+
+`onepass.config.json` in this repo root is the declarative manifest
+(modes, audiences admin/member/toolOperator, navigation, permissions,
+analytics, CardShell) matching the settings above.

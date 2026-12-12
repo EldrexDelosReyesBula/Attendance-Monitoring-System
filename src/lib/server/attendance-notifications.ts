@@ -1,6 +1,13 @@
 import "server-only";
 
+import type { DocumentReference } from "firebase-admin/firestore";
+
 import { getFirebaseAdmin } from "@/lib/server/firebase-admin";
+import { fetchSignal } from "@/lib/server/http";
+import {
+  getServiceAccessToken,
+  NOTIFICATION_CATEGORY,
+} from "@/lib/server/onepass-integration";
 
 type NotificationInput = {
   dispatchId: string;
@@ -10,105 +17,150 @@ type NotificationInput = {
   actionUrl?: string;
 };
 
-type DispatchResult = "sent" | "already_sent" | "not_configured" | "failed";
+type DispatchResult = "sent" | "already_sent" | "in_progress" | "not_configured" | "failed";
 
-let cachedAccessToken: { value: string; expiresAt: number } | null = null;
-
-async function getNotificationAccessToken(): Promise<string | null> {
-  const issuer = process.env.ONEPASS_OIDC_ISSUER;
-  const clientId = process.env.ONEPASS_OIDC_CLIENT_ID;
-  const clientSecret = process.env.ONEPASS_OIDC_CLIENT_SECRET;
-  if (!issuer || !clientId || !clientSecret) return null;
-
-  if (cachedAccessToken && cachedAccessToken.expiresAt > Date.now()) {
-    return cachedAccessToken.value;
+async function getNotificationAccessToken(forceRefresh = false): Promise<string | null> {
+  const issuer = process.env.ONEPASS_OIDC_ISSUER?.trim().replace(/\/+$/, "");
+  if (!issuer || !process.env.ONEPASS_OIDC_CLIENT_ID || !process.env.ONEPASS_OIDC_CLIENT_SECRET) {
+    return null;
   }
-
-  const credentials = Buffer.from(`${clientId}:${clientSecret}`).toString("base64");
-  const response = await fetch(
-    process.env.ONEPASS_OIDC_TOKEN_URL ?? `${issuer}/oauth/token`,
-    {
-      method: "POST",
-      headers: {
-        authorization: `Basic ${credentials}`,
-        "content-type": "application/x-www-form-urlencoded",
-      },
-      body: "grant_type=client_credentials",
-      cache: "no-store",
-    },
-  );
-
-  if (!response.ok) {
-    throw new Error(`OnePass token request failed (${response.status})`);
-  }
-
-  const tokenResponse = await response.json() as {
-    access_token?: string;
-    expires_in?: number;
-  };
-  if (!tokenResponse.access_token) {
-    throw new Error("OnePass token response did not contain an access token");
-  }
-
-  cachedAccessToken = {
-    value: tokenResponse.access_token,
-    expiresAt: Date.now() + Math.max((tokenResponse.expires_in ?? 3600) - 60, 60) * 1000,
-  };
-
-  return cachedAccessToken.value;
+  return getServiceAccessToken(forceRefresh);
 }
 
-export async function dispatchAttendanceNotification(input: NotificationInput): Promise<DispatchResult> {
-  const issuer = process.env.ONEPASS_OIDC_ISSUER;
+function upstreamErrorCode(body: string): string | null {
+  const match = /"(?:error|code)"\s*:\s*"([a-z_]{3,60})"/.exec(body);
+  return match?.[1] ?? null;
+}
+
+function absoluteActionUrl(actionUrl?: string): string | undefined {
+  if (!actionUrl) return undefined;
+  if (/^https?:\/\//i.test(actionUrl)) return actionUrl;
+  const origin =
+    process.env.NEXT_PUBLIC_APP_URL?.trim().replace(/\/+$/, "") ||
+    (() => {
+      try {
+        return process.env.ONEPASS_REDIRECT_URI
+          ? new URL(process.env.ONEPASS_REDIRECT_URI).origin
+          : undefined;
+      } catch {
+        return undefined;
+      }
+    })();
+  if (!origin) return actionUrl;
+  return `${origin}${actionUrl.startsWith("/") ? actionUrl : `/${actionUrl}`}`;
+}
+
+/**
+ * Dispatch an automated OnePass notification exactly once per dispatchId.
+ * This function NEVER throws: notification failures must not fail the
+ * event/check-in operation that triggered them.
+ */
+export async function dispatchAttendanceNotification(
+  input: NotificationInput,
+): Promise<DispatchResult> {
+  const issuer = process.env.ONEPASS_OIDC_ISSUER?.trim().replace(/\/+$/, "");
   if (!issuer || !process.env.ONEPASS_OIDC_CLIENT_ID || !process.env.ONEPASS_OIDC_CLIENT_SECRET) {
     return "not_configured";
   }
 
-  const { firestore } = getFirebaseAdmin();
-  const reference = firestore.collection("notification_dispatches").doc(input.dispatchId);
-  const existing = await reference.get();
-  if (existing.get("sentAt")) return "already_sent";
+  let reference: DocumentReference;
+  try {
+    const { firestore } = getFirebaseAdmin();
+    reference = firestore.collection("notification_dispatches").doc(input.dispatchId);
+
+    // Atomically claim this dispatch so concurrent retries cannot send twice.
+    const claim = await firestore.runTransaction(async (transaction) => {
+      const existing = await transaction.get(reference);
+      if (existing.get("sentAt")) return "already_sent" as const;
+      const claimedAt = existing.get("claimedAt") as string | undefined;
+      const claimedRecently =
+        existing.get("status") === "sending" &&
+        claimedAt &&
+        Date.now() - Date.parse(claimedAt) < 120_000;
+      if (claimedRecently) return "in_progress" as const;
+      const now = new Date().toISOString();
+      transaction.set(
+        reference,
+        { dispatchId: input.dispatchId, status: "sending", claimedAt: now, updatedAt: now },
+        { merge: true },
+      );
+      return "claimed" as const;
+    });
+    if (claim === "already_sent") return "already_sent";
+    if (claim === "in_progress") return "in_progress";
+  } catch (error) {
+    console.error("attendance notification dispatch failed before send", error);
+    return "failed";
+  }
+
+  const recordFailure = async (message: string) => {
+    try {
+      await reference.set(
+        {
+          dispatchId: input.dispatchId,
+          status: "failed",
+          error: message,
+          failedAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+        { merge: true },
+      );
+    } catch {
+      // Firestore is unavailable; logging above is the fallback.
+    }
+  };
 
   try {
     const token = await getNotificationAccessToken();
     if (!token) return "not_configured";
 
-    const response = await fetch(`${issuer}/api/v1/notifications/send`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify({
-        target_audience: "admins",
-        title: input.title,
-        body: input.body,
-        category: input.category ?? "attendance",
-        priority: "normal",
-        action_url: input.actionUrl,
-        action_label: "Open attendance",
-        source_app: process.env.ONEPASS_NOTIFICATION_SOURCE_APP ?? "ICS Attendance",
-      }),
-      cache: "no-store",
-    });
+    const send = (bearer: string) =>
+      fetch(`${issuer}/api/v1/notifications/send`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          target_audience: "admins",
+          title: input.title,
+          body: input.body,
+          category: input.category ?? NOTIFICATION_CATEGORY,
+          priority: "normal",
+          action_url: absoluteActionUrl(input.actionUrl),
+          action_label: "Open attendance",
+          source_app: process.env.ONEPASS_NOTIFICATION_SOURCE_APP ?? "ICS Attendance",
+        }),
+        cache: "no-store",
+        ...fetchSignal(),
+      });
+
+    let response = await send(token);
+    if (response.status === 401) {
+      // Cached token may have been revoked early; mint a fresh one and retry once.
+      const fresh = await getNotificationAccessToken(true);
+      if (fresh) response = await send(fresh);
+    }
 
     const responseBody = await response.text();
-    await reference.set({
-      dispatchId: input.dispatchId,
-      status: response.ok ? "sent" : "failed",
-      statusCode: response.status,
-      response: responseBody.slice(0, 2000),
-      sentAt: response.ok ? new Date().toISOString() : null,
-      failedAt: response.ok ? null : new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    }, { merge: true });
+    await reference.set(
+      {
+        dispatchId: input.dispatchId,
+        status: response.ok ? "sent" : "failed",
+        statusCode: response.status,
+        // Machine-readable upstream code (e.g. admin_tool_required) so the
+        // Settings diagnostics can show exactly what to fix in the console.
+        errorCode: response.ok ? null : upstreamErrorCode(responseBody),
+        response: responseBody.slice(0, 2000),
+        sentAt: response.ok ? new Date().toISOString() : null,
+        failedAt: response.ok ? null : new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true },
+    );
 
     return response.ok ? "sent" : "failed";
   } catch (error) {
-    await reference.set({
-      dispatchId: input.dispatchId,
-      status: "failed",
-      error: error instanceof Error ? error.message : "Notification request failed",
-      failedAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    }, { merge: true });
+    const message = error instanceof Error ? error.message : "Notification request failed";
+    console.error("attendance notification dispatch failed", error);
+    await recordFailure(message);
     return "failed";
   }
 }

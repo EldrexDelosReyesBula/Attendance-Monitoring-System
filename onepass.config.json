@@ -1,0 +1,20 @@
+{
+  "app": {
+    "id": "attendance-monitoring",
+    "name": "Attendance Monitoring System",
+    "integration": { "type": "iframe", "adminShell": true },
+    "audiences": { "admin": true, "member": true, "toolOperator": true },
+    "authentication": { "provider": "onepass", "silentSSO": true },
+    "navigation": {
+      "type": "sidebar",
+      "destinations": ["Overview", "Events", "Operators", "Check-in", "Settings"]
+    },
+    "permissions": ["scan", "manage_checkins"],
+    "analytics": { "enabled": true, "endpoint": "/api/v1/admin/analytics/push" },
+    "cardShell": {
+      "enabled": true,
+      "showDetails": true,
+      "detailsDestination": { "type": "modal" }
+    }
+  }
+}

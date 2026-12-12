@@ -1,9 +1,19 @@
-import { NextRequest, NextResponse } from "next/server";
+import { connection, NextRequest, NextResponse } from "next/server";
 
 import { errorResponse } from "@/lib/server/http";
-import { createOAuthState, createPkcePair, oauthConfig } from "@/lib/server/oauth";
+import {
+  createOAuthState,
+  createPkcePair,
+  oauthConfig,
+  OAUTH_STATE_COOKIE,
+  PKCE_VERIFIER_COOKIE,
+  sanitizePrompt,
+  sessionCookieOptions,
+} from "@/lib/server/oauth";
+import { grantedSignInScopes } from "@/lib/server/onepass-integration";
 
-export function GET(request: NextRequest) {
+export async function GET(request: NextRequest) {
+  await connection();
   try {
     const config = oauthConfig();
     const state = createOAuthState();
@@ -12,16 +22,20 @@ export function GET(request: NextRequest) {
     url.searchParams.set("response_type", "code");
     url.searchParams.set("client_id", config.clientId);
     url.searchParams.set("redirect_uri", config.redirectUri);
-    url.searchParams.set("scope", "openid profile email");
+    // Intersected with the scopes OnePass has approved for this client:
+    // sending an unapproved scope makes /oauth/authorize fail with 403.
+    url.searchParams.set("scope", await grantedSignInScopes());
     url.searchParams.set("state", state);
     url.searchParams.set("code_challenge", challenge);
     url.searchParams.set("code_challenge_method", "S256");
-    url.searchParams.set("prompt", request.nextUrl.searchParams.get("prompt") ?? "select_account");
+    url.searchParams.set(
+      "prompt",
+      sanitizePrompt(request.nextUrl.searchParams.get("prompt")),
+    );
 
     const response = NextResponse.redirect(url);
-    const cookieOptions = { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "lax" as const, maxAge: 600, path: "/" };
-    response.cookies.set("onepass_oauth_state", state, cookieOptions);
-    response.cookies.set("onepass_pkce_verifier", verifier, cookieOptions);
+    response.cookies.set(OAUTH_STATE_COOKIE, state, sessionCookieOptions(600));
+    response.cookies.set(PKCE_VERIFIER_COOKIE, verifier, sessionCookieOptions(600));
     return response;
   } catch (error) {
     return errorResponse(error);

@@ -1,19 +1,114 @@
-import { NextResponse } from "next/server";
+import { connection, NextRequest, NextResponse } from "next/server";
 
-export function GET() {
-  return NextResponse.json({
+import { isFirebaseAdminConfigured, getFirebaseAdmin } from "@/lib/server/firebase-admin";
+import {
+  DATA_COLLECTION_DECLARATIONS,
+  desiredSignInScopes,
+  getDataCollection,
+  grantedSignInScopes,
+  NOTIFICATION_CATEGORY,
+  resolveAppContext,
+} from "@/lib/server/onepass-integration";
+
+const REQUIRED_ENV = [
+  "ONEPASS_OIDC_ISSUER",
+  "ONEPASS_OIDC_CLIENT_ID",
+  "ONEPASS_OIDC_CLIENT_SECRET",
+  "ONEPASS_OIDC_AUTHORIZE_URL",
+  "ONEPASS_OIDC_TOKEN_URL",
+  "ONEPASS_REDIRECT_URI",
+] as const;
+
+export async function GET(request: NextRequest) {
+  // Health must reflect runtime env, not the build-time prerender.
+  await connection();
+  const issuer = process.env.ONEPASS_OIDC_ISSUER?.trim();
+  const missingEnv = REQUIRED_ENV.filter((name) => !process.env[name]?.trim());
+  const firebaseOk = isFirebaseAdminConfigured();
+
+  const body: Record<string, unknown> = {
     service: "ics-attendance",
     status: "ok",
     integrations: {
-      firebaseAdmin: Boolean(process.env.FIREBASE_CLIENT_EMAIL && process.env.FIREBASE_PRIVATE_KEY),
-      onePassOAuth: Boolean(process.env.ONEPASS_OIDC_CLIENT_ID && process.env.ONEPASS_OIDC_JWKS_URL),
-      adminShell: Boolean(process.env.ADMINSHELL_ORIGIN && process.env.ONEPASS_SHELL_SESSION_SECRET),
-      qrVerifier: Boolean(process.env.ONEPASS_QR_VERIFIER_URL),
+      firebaseAdmin: firebaseOk,
+      // Access tokens are verified against /oauth/userinfo (the JWKS
+      // endpoint publishes an HS256 oct key with no key material, so
+      // local JWT verification is not possible).
+      onePassOAuth: Boolean(issuer && process.env.ONEPASS_OIDC_CLIENT_ID),
+      onePassUserInfo: Boolean(issuer),
+      operatorAccess: Boolean(issuer && process.env.ONEPASS_OIDC_CLIENT_ID),
+      // Falls back to {issuer}/api/v1/verify/organizer when unset.
+      qrVerifier: Boolean(process.env.ONEPASS_QR_VERIFIER_URL?.trim() || issuer),
       notificationDispatcher: Boolean(
-        process.env.ONEPASS_OIDC_CLIENT_ID
-        && process.env.ONEPASS_OIDC_CLIENT_SECRET
-        && process.env.ONEPASS_OIDC_ISSUER,
+        process.env.ONEPASS_OIDC_CLIENT_ID &&
+          process.env.ONEPASS_OIDC_CLIENT_SECRET &&
+          issuer,
       ),
     },
-  });
+    config: {
+      missingEnv,
+      firebaseAdminConfigured: firebaseOk,
+      notificationCategory: NOTIFICATION_CATEGORY,
+      desiredSignInScopes: desiredSignInScopes(),
+      dataCollectionCategories: DATA_COLLECTION_DECLARATIONS.map((d) => d.category),
+    },
+  };
+
+  // ?probe=1 performs live (cheap, cached) OnePass lookups for the
+  // Settings diagnostics panel. No secrets or tokens are ever returned.
+  if (request.nextUrl.searchParams.get("probe") === "1") {
+    const [context, signInScopes] = await Promise.all([
+      resolveAppContext().catch(() => null),
+      grantedSignInScopes().catch(() => ""),
+    ]);
+    const dataCollection = await getDataCollection().catch(() => null);
+    const declared =
+      dataCollection?.ok && dataCollection.data && typeof dataCollection.data === "object"
+        ? ((dataCollection.data as { data?: unknown[] }).data ?? [])
+        : null;
+
+    let lastDispatch: { status: string; errorCode: string | null; updatedAt: string | null } | null =
+      null;
+    if (firebaseOk) {
+      try {
+        const { firestore } = getFirebaseAdmin();
+        const snapshot = await firestore
+          .collection("notification_dispatches")
+          .orderBy("updatedAt", "desc")
+          .limit(1)
+          .get();
+        const doc = snapshot.docs[0];
+        if (doc) {
+          const data = doc.data();
+          lastDispatch = {
+            status: typeof data.status === "string" ? data.status : "unknown",
+            errorCode: typeof data.errorCode === "string" ? data.errorCode : null,
+            updatedAt: typeof data.updatedAt === "string" ? data.updatedAt : null,
+          };
+        }
+      } catch {
+        lastDispatch = null;
+      }
+    }
+
+    body.probe = {
+      appResolved: Boolean(context),
+      appNumericIdResolved: Boolean(context?.numericId),
+      appMode: context?.mode ?? null,
+      appStatus: context?.status ?? null,
+      approvedScopes: context?.allowedScopes ?? [],
+      signInScopes: signInScopes ? signInScopes.split(/\s+/).filter(Boolean) : [],
+      operatorScopeApproved: context?.allowedScopes.includes("operator.access") ?? false,
+      offlineAccessApproved: context?.allowedScopes.includes("offline_access") ?? false,
+      dataCollectionDeclared: Array.isArray(declared) ? declared.length : null,
+      dataCollectionCategories:
+        declared?.flatMap((item) => {
+          const category = (item as { category?: unknown })?.category;
+          return typeof category === "string" ? [category] : [];
+        }) ?? [],
+      lastNotificationDispatch: lastDispatch,
+    };
+  }
+
+  return NextResponse.json(body);
 }
