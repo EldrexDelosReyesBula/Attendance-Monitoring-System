@@ -147,6 +147,18 @@ FIREBASE_SERVICE_ACCOUNT_JSON={...service account key JSON...}
 
 Rotate any secret that has been shared outside the deployment secret store.
 
+> **Troubleshooting `invalid_client` / authorize 401:** if OnePass
+> authorize returns 401 and `POST /oauth/token` returns
+> `invalid_client` (and `GET /api/apps/{client_id}/verification` 404s),
+> the OAuth client no longer exists or its secret was rotated in the
+> OnePass Console. Recreate/rotate it there (settings in the checklist
+> below), then update `ONEPASS_OIDC_CLIENT_ID` /
+> `ONEPASS_OIDC_CLIENT_SECRET` in Vercel + `.env.local` and redeploy.
+> No code change is needed — client ID is read from env everywhere.
+> Our sign-in start route detects this state and shows a friendly
+> “OnePass could not be reached” message instead of bouncing users to
+> OnePass’s error page.
+
 ## OnePass Developer Console checklist (Attendance Monitoring System)
 
 The code cannot change console-side governance. For sign-in, operators,

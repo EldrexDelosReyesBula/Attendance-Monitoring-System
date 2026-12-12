@@ -322,9 +322,10 @@ function LandingPage({
           alt=""
           aria-hidden="true"
           fetchPriority="high"
-          className="absolute inset-0 -z-20 h-full w-full object-cover opacity-70"
+          className="absolute inset-0 -z-20 h-full w-full object-cover object-[center_72%] opacity-90"
         />
-        <div className="absolute inset-0 -z-10 bg-gradient-to-b from-neutral-950/80 via-neutral-950/45 to-neutral-950" />
+        <div className="absolute inset-0 -z-10 bg-gradient-to-b from-neutral-950/55 via-neutral-950/25 to-neutral-950" />
+        <div className="absolute inset-0 -z-10 bg-gradient-to-r from-neutral-950/70 via-neutral-950/20 to-transparent" />
         <div className="absolute inset-0 -z-10 bg-[radial-gradient(circle_at_75%_20%,rgba(151,27,47,.28),transparent_36%),radial-gradient(circle_at_15%_80%,rgba(45,79,132,.18),transparent_34%)]" />
         <div className="mx-auto grid max-w-7xl items-center gap-16 px-6 py-24 lg:grid-cols-[1.05fr_.95fr] lg:px-10 lg:py-32">
           <div className="animate-rise self-center">

@@ -15,6 +15,7 @@ import {
   sessionCookieOptions,
 } from "@/lib/server/oauth";
 import {
+  getServiceAccessToken,
   grantedSignInScopes,
   resolveAppContext,
 } from "@/lib/server/onepass-integration";
@@ -30,6 +31,22 @@ export async function GET(request: NextRequest) {
     // (the classic local-dev http://localhost:3000/auth/callback case),
     // instead of bouncing the user to OnePass's error page.
     const context = await resolveAppContext().catch(() => null);
+    if (!context) {
+      // App registry unreachable. If even the token endpoint is failing,
+      // /oauth/authorize will 500 on OnePass's side — fail friendly here
+      // instead of sending the user to OnePass's error page.
+      let tokenOk = true;
+      try {
+        await getServiceAccessToken();
+      } catch {
+        tokenOk = false;
+      }
+      if (!tokenOk) {
+        const home = new URL("/", request.url);
+        home.searchParams.set("auth_error", "onepass_unavailable");
+        return NextResponse.redirect(home);
+      }
+    }
     if (
       context &&
       context.redirectUris.length > 0 &&
