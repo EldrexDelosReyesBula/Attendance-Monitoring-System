@@ -1,10 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState } from "react";
 import { QRCode as QRCodeSVG } from "react-qr-code";
 import { ArrowsClockwise, QrCode } from "@phosphor-icons/react";
 
-import AdmitOneTicket from "@/components/flourish/admit-one-3-d-holographic-ticket";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -25,18 +24,16 @@ const TICKET_ASPECT = 741 / 425;
 const FLIP_THRESHOLD_PX = 56;
 
 /**
- * ICS holographic ticket — Flourish "Admit One" 3D foil front with a
- * branded, scannable QR back face.
+ * ICS holographic ticket — pure CSS foil (no WebGL canvas, so it can
+ * never render blank/broken across devices or remounts).
  *
- * Interaction (satisfying, gesture-first):
- * - Hover (fine pointer): the foil tilts with pointer glare.
- * - Click/tap ticket or Flip button: spring 180° flip
- *   (cubic-bezier overshoot, slight squash mid-flip via shadow/scale).
- * - Drag horizontally: the ticket follows your finger in 3D and either
- *   completes the flip past the threshold or springs back.
- * Both faces share ONE measured box (front = back = width × width/aspect),
- * so nothing stretches between sides. Falls back to a CSS foil ticket
- * when WebGL2 is unavailable.
+ * Interaction:
+ * - Hover (mouse): foil tilts in 3D with a pointer-tracking glare.
+ * - Click/tap or Flip button: spring 180° flip.
+ * - Drag horizontally: ticket follows the gesture in 3D; past the
+ *   threshold it completes the flip, otherwise it springs back.
+ * Front and back share one measured box — identical size, no stretch.
+ * The back carries the real scannable QR (member's OnePass payload).
  */
 export function EventTicket({
   title,
@@ -48,22 +45,12 @@ export function EventTicket({
   className,
 }: EventTicketProps) {
   const boxRef = useRef<HTMLDivElement>(null);
+  const tiltRef = useRef<HTMLDivElement>(null);
+  const glareRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(640);
   const [flipped, setFlipped] = useState(false);
   const [dragAngle, setDragAngle] = useState<number | null>(null);
   const dragRef = useRef<{ startX: number; moved: boolean } | null>(null);
-
-  const webglOk = useSyncExternalStore(
-    () => () => {},
-    () => {
-      try {
-        return Boolean(document.createElement("canvas").getContext("webgl2"));
-      } catch {
-        return false;
-      }
-    },
-    () => true,
-  );
 
   useEffect(() => {
     const el = boxRef.current;
@@ -80,35 +67,59 @@ export function EventTicket({
   }, []);
 
   const height = width / TICKET_ASPECT;
-  const qrSize = Math.round(Math.min(Math.max(width * 0.34, 96), 168));
-  const baseAngle = flipped ? 180 : 0;
-  const rotation = baseAngle + (dragAngle ?? 0);
+  const qrSize = Math.round(Math.min(Math.max(width * 0.3, 84), 150));
+  const rotation = (flipped ? 180 : 0) + (dragAngle ?? 0);
+  const nameFontSize = Math.round(width * 0.082);
+  const smallFontSize = Math.max(9, Math.round(width * 0.02));
+
+  function applyTilt(clientX: number, clientY: number, rect: DOMRect) {
+    const dx = (clientX - rect.left) / rect.width - 0.5;
+    const dy = (clientY - rect.top) / rect.height - 0.5;
+    if (tiltRef.current) {
+      tiltRef.current.style.transform = `perspective(1100px) rotateX(${(-dy * 2 * 6).toFixed(2)}deg) rotateY(${(dx * 2 * 6).toFixed(2)}deg)`;
+    }
+    if (glareRef.current) {
+      glareRef.current.style.background = `radial-gradient(42% 58% at ${(dx + 0.5) * 100}% ${(dy + 0.5) * 100}%, rgba(255,255,255,0.18) 0%, rgba(255,255,255,0) 70%)`;
+    }
+  }
+
+  function resetTilt() {
+    if (tiltRef.current) {
+      tiltRef.current.style.transition = "transform 420ms cubic-bezier(0.22,1,0.36,1)";
+      tiltRef.current.style.transform = "perspective(1100px) rotateX(0deg) rotateY(0deg)";
+    }
+    if (glareRef.current) glareRef.current.style.background = "transparent";
+  }
 
   function onPointerDown(e: React.PointerEvent<HTMLDivElement>) {
     if (e.pointerType === "mouse" && e.button !== 0) return;
     dragRef.current = { startX: e.clientX, moved: false };
     (e.currentTarget as HTMLDivElement).setPointerCapture?.(e.pointerId);
+    if (tiltRef.current) tiltRef.current.style.transition = "none";
   }
 
   function onPointerMove(e: React.PointerEvent<HTMLDivElement>) {
     const drag = dragRef.current;
-    if (!drag) return;
-    const dx = e.clientX - drag.startX;
-    if (Math.abs(dx) > 8) drag.moved = true;
-    if (!drag.moved) return;
-    const angle = Math.max(-42, Math.min(42, (dx / Math.max(width, 1)) * 90));
-    setDragAngle(angle);
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (drag) {
+      const dx = e.clientX - drag.startX;
+      if (Math.abs(dx) > 8) drag.moved = true;
+      if (drag.moved) {
+        setDragAngle(Math.max(-42, Math.min(42, (dx / Math.max(width, 1)) * 90)));
+        return;
+      }
+    }
+    if (e.pointerType === "mouse" && !flipped) applyTilt(e.clientX, e.clientY, rect);
   }
 
   function endDrag(e: React.PointerEvent<HTMLDivElement>) {
     const drag = dragRef.current;
     dragRef.current = null;
-    if (!drag) return;
-    const dx = e.clientX - drag.startX;
     setDragAngle(null);
-    if (!drag.moved) return; // plain click handled by onClick
+    resetTilt();
+    if (!drag?.moved) return;
+    const dx = e.clientX - drag.startX;
     if (Math.abs(dx) >= FLIP_THRESHOLD_PX) {
-      // Dragging left advances to the back; dragging right returns to front.
       setFlipped(dx < 0 ? true : false);
     }
   }
@@ -135,6 +146,9 @@ export function EventTicket({
         onPointerMove={onPointerMove}
         onPointerUp={endDrag}
         onPointerCancel={endDrag}
+        onPointerLeave={() => {
+          if (!dragRef.current) resetTilt();
+        }}
         className="relative mx-auto w-full max-w-[741px] cursor-pointer touch-pan-y select-none"
         style={{ height, perspective: "1400px" }}
       >
@@ -149,47 +163,87 @@ export function EventTicket({
                 : "none",
           }}
         >
-          {/* FRONT — 3D holographic foil */}
+          {/* FRONT — CSS holographic foil ticket */}
           <div
+            ref={tiltRef}
             className="absolute inset-0 [backface-visibility:hidden]"
             style={{ transformStyle: "preserve-3d" }}
           >
-            {webglOk ? (
-              <AdmitOneTicket
-                width={width}
-                name={holderName}
-                presenter="ICS · OnePass"
-                event={title}
-                venue={meta ?? "Navotas Polytechnic College"}
-                dates={memberNumber ?? "Verified member"}
-                stubText={admitted ? "Verified" : "Pending"}
-                logoSrc={ICS_LOGO_URL}
+            <div className="holo-ticket absolute inset-0 overflow-hidden border border-white/15 text-neutral-50">
+              <div className="holo-sheen" aria-hidden="true" />
+              <div
+                ref={glareRef}
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 transition-[background] duration-300"
               />
-            ) : (
-              <div className="holo-ticket flex h-full items-center gap-4 border border-white/15 p-6 text-neutral-50">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={ICS_LOGO_URL} alt="ICS Attendance" className="size-14 border border-white/25 object-cover" />
-                <div>
-                  <p className="text-[10px] font-bold uppercase tracking-[0.25em] text-red-300">
-                    ICS · OnePass — {title}
+              {/* perforation + stub */}
+              <div
+                aria-hidden="true"
+                className="absolute inset-y-0 border-l border-dashed border-white/25"
+                style={{ left: "78%" }}
+              />
+              <div
+                className="absolute inset-y-0 right-0 grid place-items-center"
+                style={{ width: "22%" }}
+                aria-hidden="true"
+              >
+                <span
+                  className="font-black uppercase text-neutral-100/90"
+                  style={{
+                    writingMode: "vertical-rl",
+                    fontSize: Math.max(14, width * 0.075),
+                    letterSpacing: "0.08em",
+                  }}
+                >
+                  {admitted ? "Verified" : "Pending"}
+                </span>
+              </div>
+
+              <div
+                className="absolute inset-0 flex flex-col justify-between"
+                style={{ padding: `${width * 0.055}px ${width * 0.3}px ${width * 0.055}px ${width * 0.075}px` }}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <p
+                    className="uppercase tracking-[0.2em] text-neutral-300"
+                    style={{ fontSize: smallFontSize }}
+                  >
+                    ICS · OnePass // {title}
                   </p>
-                  <p className="mt-2 text-2xl font-black uppercase">{holderName}</p>
-                  <p className="mt-1 text-xs uppercase tracking-widest text-neutral-400">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={ICS_LOGO_URL}
+                    alt="ICS Attendance"
+                    className="shrink-0 border border-white/25 object-cover"
+                    style={{ width: Math.max(26, width * 0.055), height: Math.max(26, width * 0.055) }}
+                  />
+                </div>
+                <div>
+                  <p
+                    className="font-black uppercase leading-[0.98] tracking-tight text-neutral-50"
+                    style={{ fontSize: nameFontSize, textShadow: "0 2px 14px rgba(0,0,0,0.55)" }}
+                  >
+                    {holderName}
+                  </p>
+                  <p
+                    className="mt-2 uppercase tracking-[0.18em] text-neutral-300"
+                    style={{ fontSize: smallFontSize }}
+                  >
                     {meta ?? "Navotas Polytechnic College"}
-                    {memberNumber ? ` · ${memberNumber}` : ""}
+                    {memberNumber ? ` · ${memberNumber}` : admitted ? " · Verified member" : ""}
                   </p>
                 </div>
               </div>
-            )}
+            </div>
           </div>
 
-          {/* BACK — centered QR presentation (same box as the front) */}
+          {/* BACK — centered QR presentation (same box) */}
           <div
-            className="holo-ticket absolute inset-0 flex items-center justify-center gap-5 border border-white/15 text-neutral-50 [backface-visibility:hidden] sm:gap-8"
-            style={{ transform: "rotateY(180deg)", transformStyle: "preserve-3d" }}
+            className="holo-ticket absolute inset-0 flex items-center justify-center gap-5 overflow-hidden border border-white/15 text-neutral-50 [backface-visibility:hidden] sm:gap-8"
+            style={{ transform: "rotateY(180deg)" }}
             aria-hidden={!flipped}
           >
-            <div className="min-w-0 text-left">
+            <div className="min-w-0">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img src={ICS_LOGO_URL} alt="" className="mb-3 size-9 border border-white/25 object-cover" />
               <p className="text-[10px] font-bold uppercase tracking-[0.25em] text-red-300">

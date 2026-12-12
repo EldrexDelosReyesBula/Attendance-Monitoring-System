@@ -377,15 +377,11 @@ export function AttendanceShell({
               className="size-9 border object-cover"
             />
             <div>
-              <p className="text-sm font-bold">OnePass</p>
+              <p className="text-sm font-bold leading-tight">ICS Attendance</p>
               <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-muted-foreground">
-                AdminShell
+                OnePass · AdminShell
               </p>
             </div>
-            <span className="hidden h-6 w-px bg-slate-200 sm:block" />
-            <span className="hidden text-sm font-medium text-muted-foreground sm:block">
-              ICS Attendance
-            </span>
           </div>
           <div className="flex items-center gap-3">
             {userLabel && (
@@ -430,26 +426,33 @@ export function AttendanceShell({
       </header>
 
       <div className="mx-auto flex max-w-[1500px]">
-        <aside className="hidden w-64 shrink-0 border-r bg-card px-4 py-6 lg:block">
-          <div className="mb-7 rounded-none bg-muted p-4">
-            <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-              Workspace
-            </p>
-            <p className="mt-2 font-semibold">ICS Attendance</p>
-            <p className="mt-1 text-xs leading-5 text-muted-foreground">
-              
-            </p>
+        <aside className="sticky top-16 hidden h-[calc(100dvh-4rem)] w-64 shrink-0 flex-col border-r bg-card lg:flex">
+          <div className="flex items-center gap-3 px-5 pb-2 pt-6">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src="https://eldrex.neocities.org/logo/inventory/logo-2.jpg"
+              alt=""
+              className="size-10 border object-cover"
+            />
+            <div className="min-w-0">
+              <p className="truncate text-sm font-bold leading-tight">
+                Attendance Monitoring System
+              </p>
+              <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-muted-foreground">
+                ICS · OnePass AdminShell
+              </p>
+            </div>
           </div>
-          <nav aria-label="Attendance navigation" className="space-y-1">
+          <nav aria-label="Attendance navigation" className="flex-1 space-y-1 px-3 py-5">
             {navItems.map(({ id, label, icon: Icon }) => (
               <button
                 key={id}
                 type="button"
                 onClick={() => setView(id)}
-                className={`flex w-full items-center gap-3 rounded-none px-3 py-2.5 text-left text-sm font-medium ${
+                className={`flex min-h-11 w-full items-center gap-3 px-3 text-left text-sm font-medium transition-colors ${
                   view === id
-                    ? "bg-accent text-primary"
-                    : "text-muted-foreground hover:bg-muted"
+                    ? "bg-accent font-semibold text-primary shadow-[inset_3px_0_0_var(--primary)]"
+                    : "text-muted-foreground hover:bg-muted hover:text-foreground"
                 }`}
                 aria-current={view === id ? "page" : undefined}
               >
@@ -458,20 +461,28 @@ export function AttendanceShell({
               </button>
             ))}
           </nav>
+          <div className="border-t px-5 py-4">
+            <p className="truncate text-xs font-medium">{userLabel ?? "Signed in"}</p>
+            <p className="mt-0.5 text-[11px] uppercase tracking-[0.18em] text-muted-foreground">
+              {roleLabel ?? "Member"}
+            </p>
+          </div>
         </aside>
 
         <main className="min-w-0 flex-1 px-4 py-6 sm:px-8 sm:py-9">
           <div className="mx-auto max-w-6xl">
-            <div className="mb-6 flex gap-2 overflow-x-auto rounded-none border bg-card p-1 lg:hidden">
-              {navItems.map(({ id, label }) => (
+            <div className="mb-6 flex snap-x gap-1 overflow-x-auto border bg-card p-1 [scrollbar-width:none] lg:hidden [&::-webkit-scrollbar]:hidden">
+              {navItems.map(({ id, label, icon: Icon }) => (
                 <button
                   key={id}
                   type="button"
                   onClick={() => setView(id)}
-                  className={`whitespace-nowrap rounded-none px-3 py-2 text-xs font-semibold ${
+                  className={`flex min-h-11 shrink-0 snap-start items-center gap-1.5 whitespace-nowrap px-3 text-xs font-semibold ${
                     view === id ? "bg-primary text-white" : "text-muted-foreground"
                   }`}
+                  aria-current={view === id ? "page" : undefined}
                 >
+                  <Icon size={16} />
                   {label}
                 </button>
               ))}
@@ -1554,7 +1565,7 @@ function SettingsView({ onNotice, isAdmin }: { onNotice: (message: string) => vo
 
   const loadDiagnostics = useCallback(async () => {
     try {
-      const response = await apiFetch("/api/health?probe=1", { cache: "no-store" });
+      const response = await fetch("/api/health?probe=1", { cache: "no-store" });
       const payload = (await response.json().catch(() => null)) as HealthProbe | null;
       if (payload) setHealth(payload);
     } catch {
@@ -1642,7 +1653,7 @@ function SettingsView({ onNotice, isAdmin }: { onNotice: (message: string) => vo
       <>
         <PageHeader
           eyebrow="AdminShell · Settings"
-          title="Workspace settings"
+          title="Attendance Monitoring System"
           description="Integrations at a glance."
         />
         <div className="rounded-none border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-950">
@@ -1662,26 +1673,26 @@ function SettingsView({ onNotice, isAdmin }: { onNotice: (message: string) => vo
     <>
       <PageHeader
         eyebrow="AdminShell · Settings"
-        title="Workspace settings"
+        title="Attendance Monitoring System"
         description="Integrations at a glance."
       />
 
       <div className="space-y-4">
         <SettingRow
           icon={<ShieldCheck size={20} />}
-          title="OnePass OAuth"
+          title="OnePass connection"
           description={
             probe
               ? `Connected (${probe.appMode ?? "identity"}). Scopes: ${probe.signInScopes.join(" ") || "—"}.`
               : "PKCE sign-in, tokens verified server-side."
           }
-          status={probe?.appResolved ? "Connected" : "Server enforced"}
+          status={probe?.appResolved ? "Connected" : health ? "Server enforced" : "Checking…"}
         />
         <SettingRow
           icon={<MapPin size={20} />}
-          title="Firebase Admin"
-          description="Events and attendance are written through the server-only Admin SDK."
-          status={health?.config.firebaseAdminConfigured ? "Connected" : "Not configured"}
+          title="Event data"
+          description="Stored in Firestore, served server-only."
+          status={!health ? "Checking…" : health.config.firebaseAdminConfigured ? "Connected" : "Not configured"}
         />
         <SettingRow
           icon={<UsersThree size={20} />}
