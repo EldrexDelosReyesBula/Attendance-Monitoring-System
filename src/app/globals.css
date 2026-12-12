@@ -200,6 +200,59 @@
   }
 }
 
+/* ---- Official OnePass Button Kit (default crimson, 44px / 4px radius) ---- */
+.onepass-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.625rem;
+  height: 44px;
+  padding: 0 1.25rem;
+  font-family: "DM Sans", "Space Grotesk", "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  line-height: 1;
+  text-decoration: none;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  user-select: none;
+  box-sizing: border-box;
+  transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+}
+
+.onepass-btn img {
+  display: block;
+  width: 20px;
+  height: 20px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
+.onepass-btn--crimson {
+  background-color: #8c1d27;
+  color: #ffffff;
+}
+
+.onepass-btn--crimson:hover {
+  background-color: #731720;
+}
+
+.onepass-btn--crimson:active {
+  background-color: #5c1219;
+  transform: translateY(1px);
+}
+
+.onepass-btn--crimson:focus-visible {
+  outline: 2px solid #8c1d27;
+  outline-offset: 2px;
+}
+
+/* White treatment for the crimson logo mark on the crimson button */
+.onepass-btn--crimson img {
+  filter: brightness(0) invert(1);
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;

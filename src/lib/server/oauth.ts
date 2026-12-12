@@ -14,15 +14,50 @@ export const REFRESH_TOKEN_COOKIE_MAX_AGE = 30 * 24 * 60 * 60;
 
 export function oauthConfig() {
   const clientId = process.env.ONEPASS_OIDC_CLIENT_ID;
-  const redirectUri = process.env.ONEPASS_REDIRECT_URI;
+  const redirectUri = process.env.ONEPASS_REDIRECT_URI?.trim() || "";
   const authorizeUrl = process.env.ONEPASS_OIDC_AUTHORIZE_URL;
   const tokenUrl = process.env.ONEPASS_OIDC_TOKEN_URL;
-  if (!clientId || !redirectUri || !authorizeUrl || !tokenUrl) {
+  if (!clientId || !authorizeUrl || !tokenUrl) {
     throw configError(
-      "OnePass OAuth is not configured (ONEPASS_OIDC_CLIENT_ID, ONEPASS_REDIRECT_URI, ONEPASS_OIDC_AUTHORIZE_URL and ONEPASS_OIDC_TOKEN_URL are required)",
+      "OnePass OAuth is not configured (ONEPASS_OIDC_CLIENT_ID, ONEPASS_OIDC_AUTHORIZE_URL and ONEPASS_OIDC_TOKEN_URL are required)",
     );
   }
   return { clientId, redirectUri, authorizeUrl, tokenUrl };
+}
+
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1"]);
+
+/**
+ * Redirect URI for the current environment.
+ *
+ * Production/preview hosts use the configured ONEPASS_REDIRECT_URI (exact
+ * match with the URI registered in the OnePass Developer Console).
+ * Localhost development derives `http://localhost:<port>/auth/callback`
+ * from the request origin — this must be registered in the console for
+ * local sign-in to work (see README); without registration the start
+ * route now fails fast with an actionable message instead of bouncing
+ * to OnePass's redirect_uri_mismatch error page. The callback derives
+ * the same value from its own request origin, so authorize and token
+ * exchange always send identical redirect_uri strings.
+ */
+export function resolveRedirectUri(requestOrigin: string): string {
+  const configured = process.env.ONEPASS_REDIRECT_URI?.trim();
+  let origin = requestOrigin;
+  try {
+    origin = new URL(requestOrigin).origin;
+  } catch {
+    // Keep raw value; URLSearchParams encoding will surface any issue.
+  }
+  let host = "";
+  try {
+    host = new URL(origin).hostname.toLowerCase();
+  } catch {
+    host = "";
+  }
+  if (LOCAL_HOSTS.has(host)) {
+    return `${origin}/auth/callback`;
+  }
+  return configured || `${origin}/auth/callback`;
 }
 
 /**

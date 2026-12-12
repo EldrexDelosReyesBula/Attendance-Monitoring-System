@@ -75,6 +75,7 @@ export type AppContext = {
   numericId: string;
   clientId: string;
   allowedScopes: string[];
+  redirectUris: string[];
   mode?: string;
   status?: string;
   name?: string;
@@ -150,6 +151,9 @@ export async function resolveAppContext(): Promise<AppContext | null> {
       clientId: creds.clientId,
       allowedScopes: Array.isArray(app.allowed_scopes)
         ? app.allowed_scopes.filter((s): s is string => typeof s === "string")
+        : [],
+      redirectUris: Array.isArray(app.redirect_uris)
+        ? app.redirect_uris.filter((s): s is string => typeof s === "string")
         : [],
       mode: typeof app.mode === "string" ? app.mode : undefined,
       status: typeof app.status === "string" ? app.status : undefined,

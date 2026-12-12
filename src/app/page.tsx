@@ -1,11 +1,12 @@
 import { cookies } from "next/headers";
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { ArrowRight, CheckCircle, QrCode, ShieldCheck, UsersThree, WarningCircle } from "@phosphor-icons/react/dist/ssr";
+import { CheckCircle, QrCode, ShieldCheck, UsersThree, WarningCircle } from "@phosphor-icons/react/dist/ssr";
 import { Suspense, type ReactNode } from "react";
 
 import { AttendanceShell } from "@/components/attendance-shell";
 import { EventTicket } from "@/components/event-ticket";
+import { OnePassButton } from "@/components/onepass-button";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -46,12 +47,22 @@ const AUTH_ERROR_MESSAGES: Record<string, string> = {
 async function SessionAwareHome({
   searchParams,
 }: {
-  searchParams: Promise<{ auth_error?: string | string[] }>;
+  searchParams: Promise<{
+    auth_error?: string | string[];
+    expected_redirect_uri?: string | string[];
+    registered_redirect_uris?: string | string[];
+  }>;
 }) {
   const params = await searchParams;
   const rawError = Array.isArray(params.auth_error)
     ? params.auth_error[0]
     : params.auth_error;
+  const expectedRedirectUri = Array.isArray(params.expected_redirect_uri)
+    ? params.expected_redirect_uri[0]
+    : params.expected_redirect_uri;
+  const registeredRedirectUris = Array.isArray(params.registered_redirect_uris)
+    ? params.registered_redirect_uris[0]
+    : params.registered_redirect_uris;
 
   const jar = await cookies();
   const refreshToken = jar.get(REFRESH_TOKEN_COOKIE)?.value;
@@ -96,7 +107,13 @@ async function SessionAwareHome({
           ? "session_expired"
           : undefined);
 
-  return <LandingPage authError={derivedError} />;
+  return (
+    <LandingPage
+      authError={derivedError}
+      expectedRedirectUri={expectedRedirectUri}
+      registeredRedirectUris={registeredRedirectUris}
+    />
+  );
 }
 
 function LoadingShell() {
@@ -115,11 +132,27 @@ function LoadingShell() {
   );
 }
 
-function LandingPage({ authError }: { authError?: string }) {
-  const errorMessage = authError
+function LandingPage({
+  authError,
+  expectedRedirectUri,
+  registeredRedirectUris,
+}: {
+  authError?: string;
+  expectedRedirectUri?: string;
+  registeredRedirectUris?: string;
+}) {
+  const baseMessage = authError
     ? (AUTH_ERROR_MESSAGES[authError] ??
       `OnePass sign-in failed (${authError}). Please try again.`)
     : undefined;
+  const redirectHint =
+    authError === "redirect_uri_mismatch" && expectedRedirectUri
+      ? ` This environment tried to use ${expectedRedirectUri} — register that exact URI in the OnePass Developer Console for this app (staged sensitive changes need admin approval), or use the production site.` +
+        (registeredRedirectUris
+          ? ` Currently registered: ${registeredRedirectUris}.`
+          : "")
+      : "";
+  const errorMessage = baseMessage ? baseMessage + redirectHint : undefined;
   const isUnavailable = authError === "onepass_unavailable";
 
   const jsonLd = {
@@ -165,11 +198,7 @@ function LandingPage({ authError }: { authError?: string }) {
           </div>
           {/* No prompt=… here: OnePass reuses its session silently when one
               exists, and shows its account picker only when needed. */}
-          <Button asChild>
-            <a href="/api/auth/onepass/start">
-              Sign in with OnePass <ArrowRight size={16} weight="bold" />
-            </a>
-          </Button>
+          <OnePassButton />
         </div>
       </header>
 
@@ -213,11 +242,7 @@ function LandingPage({ authError }: { authError?: string }) {
               every check-in tied to a real event record.
             </p>
             <div className="mt-9 flex flex-wrap gap-3">
-              <Button asChild size="lg" variant="secondary">
-                <a href="/api/auth/onepass/start">
-                  Open command center <ArrowRight size={17} weight="bold" />
-                </a>
-              </Button>
+              <OnePassButton />
               <Button asChild size="lg" variant="outline" className="border-white/25 bg-transparent text-neutral-50 hover:bg-white/10 hover:text-white">
                 <a href="/api/auth/onepass/start?prompt=add_account">
                   Use a different OnePass account

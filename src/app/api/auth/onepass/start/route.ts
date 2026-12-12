@@ -7,21 +7,47 @@ import {
   oauthConfig,
   OAUTH_STATE_COOKIE,
   PKCE_VERIFIER_COOKIE,
+  resolveRedirectUri,
   sanitizePromptParam,
   sessionCookieOptions,
 } from "@/lib/server/oauth";
-import { grantedSignInScopes } from "@/lib/server/onepass-integration";
+import {
+  grantedSignInScopes,
+  resolveAppContext,
+} from "@/lib/server/onepass-integration";
 
 export async function GET(request: NextRequest) {
   await connection();
   try {
     const config = oauthConfig();
+    const redirectUri = resolveRedirectUri(request.nextUrl.origin);
+
+    // Fail fast with an actionable message when this environment's
+    // callback is not registered in the OnePass Developer Console
+    // (the classic local-dev http://localhost:3000/auth/callback case),
+    // instead of bouncing the user to OnePass's error page.
+    const context = await resolveAppContext().catch(() => null);
+    if (
+      context &&
+      context.redirectUris.length > 0 &&
+      !context.redirectUris.includes(redirectUri)
+    ) {
+      const home = new URL("/", request.url);
+      home.searchParams.set("auth_error", "redirect_uri_mismatch");
+      home.searchParams.set("expected_redirect_uri", redirectUri);
+      home.searchParams.set(
+        "registered_redirect_uris",
+        context.redirectUris.join(" "),
+      );
+      return NextResponse.redirect(home);
+    }
+
     const state = createOAuthState();
     const { verifier, challenge } = createPkcePair();
     const url = new URL(config.authorizeUrl);
     url.searchParams.set("response_type", "code");
     url.searchParams.set("client_id", config.clientId);
-    url.searchParams.set("redirect_uri", config.redirectUri);
+    url.searchParams.set("redirect_uri", redirectUri);
     // Intersected with the scopes OnePass has approved for this client:
     // sending an unapproved scope makes /oauth/authorize fail with 403.
     url.searchParams.set("scope", await grantedSignInScopes());

@@ -32,7 +32,14 @@ Vercel for production) and fill in:
    exactly. For local development register
    `http://localhost:3000/auth/callback`; for production register
    `https://ics-attendance.vercel.app/auth/callback`. An unregistered URI
-   makes OnePass reject sign-in with `redirect_uri_mismatch` (HTTP 400).
+   makes OnePass reject sign-in with `redirect_uri_mismatch`. Localhost
+   requests derive their callback from the request origin automatically,
+   and the sign-in start route pre-checks the registered list (via
+   `GET /api/v1/apps`) and fails fast with the exact URI to register
+   instead of bouncing to OnePass's error page. Note: on this
+   production-mode client, adding the localhost URI is a staged sensitive
+   config change that needs administrator approval — until it lands, use
+   the production deployment for sign-in testing.
 4. **`notification.send` scope** approved for the client (used by the
    automated notifications via client-credentials grant).
 5. **`operator.access` + `offline_access` scopes** approved for the client
