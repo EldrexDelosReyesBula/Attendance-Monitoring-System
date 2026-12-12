@@ -705,16 +705,33 @@ export function AttendanceShell({
             )}
 
             {loading && events.length === 0 && (
-              <div className="space-y-4" role="status" aria-label="Loading events">
+              <div className="space-y-4" role="status">
+                <p className="flex items-center gap-2 text-sm font-medium text-muted-foreground">
+                  <Spinner size={16} /> Loading your events…
+                </p>
                 <Skeleton className="h-4 w-40" />
                 <Skeleton className="h-9 w-72 max-w-full" />
-                <div className="grid grid-cols-2 gap-3 pt-2 sm:gap-4 xl:grid-cols-4">
-                  <Skeleton className="h-28 w-full" />
-                  <Skeleton className="h-28 w-full" />
-                  <Skeleton className="hidden h-28 w-full sm:block" />
-                  <Skeleton className="hidden h-28 w-full sm:block" />
-                </div>
-                <Skeleton className="h-44 w-full" />
+                {isAdmin ? (
+                  <>
+                    <div className="grid grid-cols-2 gap-3 pt-2 sm:gap-4 xl:grid-cols-4">
+                      <Skeleton className="h-28 w-full" />
+                      <Skeleton className="h-28 w-full" />
+                      <Skeleton className="hidden h-28 w-full sm:block" />
+                      <Skeleton className="hidden h-28 w-full sm:block" />
+                    </div>
+                    <Skeleton className="h-44 w-full" />
+                  </>
+                ) : (
+                  <>
+                    <div className="grid grid-cols-[minmax(0,1fr)] gap-4 sm:grid-cols-2">
+                      <Skeleton className="h-28 w-full" />
+                      <Skeleton className="h-28 w-full" />
+                    </div>
+                    <Skeleton className="h-20 w-full" />
+                    <Skeleton className="h-20 w-full" />
+                    <Skeleton className="h-20 w-full" />
+                  </>
+                )}
               </div>
             )}
 

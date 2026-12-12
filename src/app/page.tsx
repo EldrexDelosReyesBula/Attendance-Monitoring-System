@@ -190,6 +190,9 @@ function LoadingShell() {
         </div>
       </div>
       <div className="mx-auto max-w-6xl space-y-4 px-4 py-16 sm:px-6">
+        <p className="text-sm font-medium text-muted-foreground">
+          Loading ICS Attendance…
+        </p>
         <Skeleton className="h-4 w-44" />
         <Skeleton className="h-12 w-3/4 max-w-xl" />
         <Skeleton className="h-12 w-1/2 max-w-md" />
