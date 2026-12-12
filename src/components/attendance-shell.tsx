@@ -166,6 +166,47 @@ export function AttendanceShell({
   const [checkInEventId, setCheckInEventId] = useState("");
   const [bridgeUser, setBridgeUser] = useState<AdminShellUser | null>(null);
   const [creating, setCreating] = useState(false);
+  // Plain members don't see operator-only pages. Capability = the token
+  // carries operator.access (probe once; assignments are checked live
+  // per event inside those pages).
+  const [operatorCapable, setOperatorCapable] = useState<boolean | null>(
+    isAdmin ? true : null,
+  );
+
+  useEffect(() => {
+    if (isAdmin) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const response = await apiFetch(
+          "/api/operator-access?resource_type=event&resource_id=__scope_probe__",
+          { cache: "no-store" },
+        );
+        const payload = (await response.json().catch(() => ({}))) as {
+          scope_missing?: boolean;
+        };
+        if (!cancelled) setOperatorCapable(payload.scope_missing !== true);
+      } catch {
+        if (!cancelled) setOperatorCapable(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isAdmin]);
+
+  const visibleNav = navItems.filter(({ id }) => {
+    if (isAdmin || operatorCapable) return true;
+    return id === "overview" || id === "pass" || id === "settings";
+  });
+
+  // Deep links (?view=) to hidden pages fall back to Home for plain members.
+  const activeView: View =
+    !isAdmin &&
+    operatorCapable === false &&
+    (view === "events" || view === "operators" || view === "check-in")
+      ? "overview"
+      : view;
   const [inviteBanner, setInviteBanner] = useState(inviteEvent ?? null);
   const [inviteDismissed, setInviteDismissed] = useState(false);
   const [inviteFor, setInviteFor] = useState<AttendanceEvent | null>(null);
@@ -378,7 +419,7 @@ export function AttendanceShell({
   return (
     <div className="min-h-screen bg-muted text-foreground">
       <header className="sticky top-0 z-20 border-b bg-card/95 backdrop-blur">
-        <div className="mx-auto flex h-16 max-w-[1500px] items-center justify-between px-4 sm:px-8">
+        <div className="flex h-16 w-full items-center justify-between px-4 sm:px-8">
           <div className="flex items-center gap-3">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
@@ -435,7 +476,7 @@ export function AttendanceShell({
         </div>
       </header>
 
-      <div className="mx-auto flex max-w-[1500px]">
+      <div className="flex w-full">
         <aside className="sticky top-16 hidden h-[calc(100dvh-4rem)] w-64 shrink-0 flex-col border-r bg-card lg:flex">
           <div className="flex items-center gap-3 px-5 pb-2 pt-6">
             {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -445,7 +486,7 @@ export function AttendanceShell({
               className="size-10 border object-cover"
             />
             <div className="min-w-0">
-              <p className="truncate text-sm font-bold leading-tight">
+              <p className="text-[13px] font-bold leading-snug">
                 Attendance Monitoring System
               </p>
               <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-muted-foreground">
@@ -454,7 +495,7 @@ export function AttendanceShell({
             </div>
           </div>
           <nav aria-label="Attendance navigation" className="flex-1 space-y-1 px-3 py-5">
-            {navItems.map(({ id, label, icon: Icon }) => (
+            {visibleNav.map(({ id, label, icon: Icon }) => (
               <button
                 key={id}
                 type="button"
@@ -482,7 +523,7 @@ export function AttendanceShell({
         <main className="min-w-0 flex-1 px-4 py-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:px-8 sm:py-9 sm:pb-[max(2.25rem,env(safe-area-inset-bottom))]">
           <div className="mx-auto max-w-6xl">
             <div className="mb-6 flex snap-x gap-1 overflow-x-auto border bg-card p-1 [scrollbar-width:none] lg:hidden [&::-webkit-scrollbar]:hidden">
-              {navItems.map(({ id, label, icon: Icon }) => (
+              {visibleNav.map(({ id, label, icon: Icon }) => (
                 <button
                   key={id}
                   type="button"
@@ -554,14 +595,15 @@ export function AttendanceShell({
               </div>
             )}
 
-            <div key={view} className="animate-fade">
-              {view === "overview" && (
+            <div key={activeView} className="animate-fade">
+              {activeView === "overview" && (
                 <Overview
                   events={events}
                   canManage={isAdmin}
                   onCreate={openCreate}
                   onViewEvents={() => setView("events")}
                   userLabel={userLabel}
+                  operatorCapable={operatorCapable === true}
                   onOpenPass={() => setView("pass")}
                   onOpenCheckin={(id) => {
                     setCheckInEventId(id);
@@ -569,7 +611,7 @@ export function AttendanceShell({
                   }}
                 />
               )}
-              {view === "events" && (
+              {activeView === "events" && (
                 <EventsView
                   events={filteredEvents}
                   search={search}
@@ -586,8 +628,8 @@ export function AttendanceShell({
                   onInviteRequest={setInviteFor}
                 />
               )}
-              {view === "operators" && <OperatorsView events={events} isAdmin={isAdmin} />}
-              {view === "check-in" && (
+              {activeView === "operators" && <OperatorsView events={events} isAdmin={isAdmin} />}
+              {activeView === "check-in" && (
                 <CheckInView
                   events={events}
                   isAdmin={isAdmin}
@@ -597,10 +639,10 @@ export function AttendanceShell({
                   onCheckedIn={() => void loadEvents()}
                 />
               )}
-              {view === "pass" && (
+              {activeView === "pass" && (
                 <PassView userLabel={userLabel} memberNumber={memberNumber} qrPayload={qrPayload} />
               )}
-              {view === "settings" && (
+              {activeView === "settings" && (
                 <SettingsView
                   onNotice={setNotice}
                   isAdmin={isAdmin}
@@ -855,6 +897,7 @@ function Overview({
   userLabel,
   onOpenPass,
   onOpenCheckin,
+  operatorCapable,
 }: {
   events: AttendanceEvent[];
   canManage: boolean;
@@ -863,6 +906,7 @@ function Overview({
   userLabel?: string;
   onOpenPass: () => void;
   onOpenCheckin: (id: string) => void;
+  operatorCapable?: boolean;
 }) {
   const active = events.find((event) => event.status === "OPEN");
   const firstName = (userLabel ?? "Member").split(/\s+/)[0];
@@ -884,17 +928,19 @@ function Overview({
               <IdentificationCard size={16} /> Show my pass
             </Button>
           </Card>
-          <Card className="p-5">
-            <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-muted-foreground">Check-in</p>
-            <p className="mt-2 text-sm text-muted-foreground">
-              {openEvents.length > 0
-                ? `${openEvents.length} event${openEvents.length === 1 ? "" : "s"} open now.`
-                : "No events are open right now."}
-            </p>
-            <Button type="button" variant="outline" className="mt-4 w-full sm:w-auto" onClick={onViewEvents}>
-              <QrCode size={16} /> {openEvents.length > 0 ? "Open events" : "View events"}
-            </Button>
-          </Card>
+          {operatorCapable && (
+            <Card className="p-5">
+              <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-muted-foreground">Check-in</p>
+              <p className="mt-2 text-sm text-muted-foreground">
+                {openEvents.length > 0
+                  ? `${openEvents.length} event${openEvents.length === 1 ? "" : "s"} open now.`
+                  : "No events are open right now."}
+              </p>
+              <Button type="button" variant="outline" className="mt-4 w-full sm:w-auto" onClick={onViewEvents}>
+                <QrCode size={16} /> {openEvents.length > 0 ? "Open events" : "View events"}
+              </Button>
+            </Card>
+          )}
         </div>
 
         <h2 className="mb-3 mt-8 text-base font-bold">Open now</h2>
@@ -911,9 +957,15 @@ function Overview({
                   </p>
                 </div>
                 <Status status={event.status} />
-                <Button type="button" size="sm" onClick={() => onOpenCheckin(event.id)}>
-                  <QrCode size={15} /> Check in here
-                </Button>
+                {operatorCapable ? (
+                  <Button type="button" size="sm" onClick={() => onOpenCheckin(event.id)}>
+                    <QrCode size={15} /> Check in here
+                  </Button>
+                ) : (
+                  <Button type="button" size="sm" variant="outline" onClick={onOpenPass}>
+                    <IdentificationCard size={15} /> Show my pass
+                  </Button>
+                )}
               </div>
             ))}
           </div>
@@ -1540,7 +1592,10 @@ function CheckInView({
         )}
 
         {accessState === "checking" && selectedEventId && (
-          <Skeleton className="mx-auto mt-5 aspect-[4/3] w-full max-w-xl" />
+          <div className="mx-auto mt-5 flex w-full max-w-xl items-center gap-3 border bg-muted px-4 py-6 text-sm text-muted-foreground" role="status">
+            <Spinner size={18} />
+            <span>Checking your access…</span>
+          </div>
         )}
 
         {accessState === "allowed" && (
