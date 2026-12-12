@@ -11,6 +11,7 @@ import { OnePassButton } from "@/components/onepass-button";
 import { PhysicsFooter } from "@/components/physics-footer";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Card, CardContent } from "@/components/ui/card";
+import { Skeleton } from "@/components/ui/skeleton";
 import { getFirebaseAdmin } from "@/lib/server/firebase-admin";
 import { normalizeInviteCode } from "@/lib/server/invites";
 import {
@@ -181,15 +182,23 @@ async function SessionAwareHome({
 
 function LoadingShell() {
   return (
-    <main className="grid min-h-screen place-items-center bg-background text-muted-foreground">
-      <div className="flex items-center gap-3" role="status">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
-          src="https://eldrex.neocities.org/logo/inventory/logo-2.jpg"
-          alt=""
-          className="size-7 border object-cover"
-        />
-        <p className="text-sm font-medium">Loading ICS Attendance…</p>
+    <main className="min-h-screen bg-background" role="status" aria-label="Loading ICS Attendance">
+      <div className="border-b">
+        <div className="flex h-16 items-center justify-between px-4 sm:px-8">
+          <Skeleton className="h-9 w-44" />
+          <Skeleton className="h-10 w-44" />
+        </div>
+      </div>
+      <div className="mx-auto max-w-6xl space-y-4 px-4 py-16 sm:px-6">
+        <Skeleton className="h-4 w-44" />
+        <Skeleton className="h-12 w-3/4 max-w-xl" />
+        <Skeleton className="h-12 w-1/2 max-w-md" />
+        <Skeleton className="h-5 w-80 max-w-full" />
+        <div className="flex flex-wrap gap-3 pt-4">
+          <Skeleton className="h-11 w-52" />
+          <Skeleton className="h-11 w-44" />
+        </div>
+        <Skeleton className="mt-8 h-64 w-full max-w-2xl" />
       </div>
     </main>
   );

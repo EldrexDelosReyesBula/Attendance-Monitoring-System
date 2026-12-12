@@ -557,13 +557,20 @@ export function AttendanceShell({
             )}
 
             {loading && events.length === 0 && (
-              <div className="mb-8 space-y-3" role="status" aria-label="Loading events">
-                <Skeleton className="h-28 w-full" />
-                <Skeleton className="h-28 w-full" />
-                <Skeleton className="h-28 w-full" />
+              <div className="space-y-4" role="status" aria-label="Loading events">
+                <Skeleton className="h-4 w-40" />
+                <Skeleton className="h-9 w-72 max-w-full" />
+                <div className="grid grid-cols-2 gap-3 pt-2 sm:gap-4 xl:grid-cols-4">
+                  <Skeleton className="h-28 w-full" />
+                  <Skeleton className="h-28 w-full" />
+                  <Skeleton className="hidden h-28 w-full sm:block" />
+                  <Skeleton className="hidden h-28 w-full sm:block" />
+                </div>
+                <Skeleton className="h-44 w-full" />
               </div>
             )}
 
+            {!(loading && events.length === 0) && (
             <div key={activeView} className="animate-fade">
               {activeView === "overview" && (
                 <Overview
@@ -625,6 +632,7 @@ export function AttendanceShell({
                 />
               )}
             </div>
+            )}
           </div>
         </main>
       </div>
