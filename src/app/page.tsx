@@ -1,14 +1,17 @@
 import { cookies } from "next/headers";
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { WarningCircle } from "@phosphor-icons/react/dist/ssr";
+import { CheckCircle, WarningCircle } from "@phosphor-icons/react/dist/ssr";
 import { Suspense } from "react";
 
 import { AdminShellInit } from "@/components/adminshell-init";
 import { AttendanceShell } from "@/components/attendance-shell";
+import { EventTicket } from "@/components/event-ticket";
 import { OnePassButton } from "@/components/onepass-button";
 import { PhysicsFooter } from "@/components/physics-footer";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { getFirebaseAdmin } from "@/lib/server/firebase-admin";
 import { normalizeInviteCode } from "@/lib/server/invites";
@@ -313,37 +316,76 @@ function LandingPage({
         </div>
       )}
 
-      <section>
-        <div className="mx-auto max-w-5xl px-4 py-14 sm:px-6 sm:py-20 lg:py-24">
-          <div className="max-w-2xl">
-            <h1 className="text-3xl font-bold leading-tight tracking-tight sm:text-4xl lg:text-[2.75rem] lg:leading-[1.1]">
-              Event attendance, verified through OnePass.
-            </h1>
-            <p className="mt-5 text-base leading-7 text-neutral-400 sm:text-lg sm:leading-8">
-              Administrators open events and assign operators. Members present
-              their OnePass QR, operators scan it, and OnePass verifies every
-              check-in against a real event record.
+      <section className="relative isolate overflow-hidden">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src="https://ebula.neocities.org/files/inventory/attendance1.webp"
+          alt=""
+          aria-hidden="true"
+          fetchPriority="high"
+          className="absolute inset-0 -z-20 h-full w-full object-cover object-[center_72%] opacity-90"
+        />
+        <div className="absolute inset-0 -z-10 bg-gradient-to-b from-neutral-950/55 via-neutral-950/25 to-neutral-950" />
+        <div className="absolute inset-0 -z-10 bg-gradient-to-r from-neutral-950/70 via-neutral-950/20 to-transparent" />
+        <div className="mx-auto grid max-w-6xl items-center gap-10 px-4 py-16 sm:px-6 sm:py-24 lg:grid-cols-[1.05fr_.95fr] lg:gap-16 lg:px-10 lg:py-32">
+          <div className="self-center">
+            <p className="mb-5 text-[11px] font-bold uppercase tracking-[0.28em] text-red-300 sm:text-xs">
+              Campus operations platform
             </p>
-            <div className="mt-8 flex flex-col gap-3 sm:flex-row sm:items-center">
+            <h1 className="max-w-3xl text-4xl font-bold leading-[1.08] tracking-tight sm:text-5xl lg:text-6xl">
+              Attendance operations, built for trusted campus events.
+            </h1>
+            <p className="mt-6 max-w-xl text-base leading-7 text-neutral-300 sm:mt-7 sm:text-lg sm:leading-8">
+              OnePass sign-in. Verified operators. QR check-in, recorded
+              instantly.
+            </p>
+            <div className="mt-8 flex flex-col gap-3 sm:flex-row sm:flex-wrap">
               <OnePassButton className="w-full justify-center sm:w-auto" />
-              <div className="flex items-center justify-center gap-5 sm:justify-start">
-                <a
-                  href="/api/auth/onepass/start?prompt=add_account"
-                  className="py-2 text-sm text-neutral-300 underline-offset-4 hover:text-white hover:underline"
-                >
-                  Use a different account
+              <Button
+                asChild
+                size="lg"
+                variant="outline"
+                className="w-full border-white/25 bg-transparent text-neutral-50 hover:bg-white/10 hover:text-white sm:w-auto"
+              >
+                <a href="/api/auth/onepass/start?prompt=add_account">
+                  Use a different OnePass account
                 </a>
-                <a
-                  href="https://onepass-gdbe.onrender.com/docs"
-                  className="py-2 text-sm text-neutral-300 underline-offset-4 hover:text-white hover:underline"
-                >
-                  OnePass docs
-                </a>
-              </div>
+              </Button>
+              <Button
+                asChild
+                size="lg"
+                variant="ghost"
+                className="w-full text-neutral-50 hover:bg-white/10 hover:text-white sm:w-auto"
+              >
+                <a href="https://onepass-gdbe.onrender.com/docs">Read OnePass docs</a>
+              </Button>
             </div>
-            <p className="mt-8 text-sm leading-6 text-neutral-500">
-              Access is authorized by OnePass on every request, and duplicate
-              check-ins are rejected.
+            <div className="mt-8 flex flex-wrap gap-x-5 gap-y-2 text-sm text-neutral-300">
+              <span className="inline-flex items-center gap-2">
+                <CheckCircle className="text-emerald-400" weight="fill" /> Server-authorized access
+              </span>
+              <span className="inline-flex items-center gap-2">
+                <CheckCircle className="text-emerald-400" weight="fill" /> Duplicate check-in protection
+              </span>
+            </div>
+          </div>
+
+          <div>
+            <div className="mb-3 flex items-center justify-between gap-3">
+              <Badge variant="secondary">AdminShell · Member pass</Badge>
+              <span className="text-[11px] uppercase tracking-[0.2em] text-neutral-400">
+                Member pass
+              </span>
+            </div>
+            <EventTicket
+              title="Freshers Orientation 2026"
+              holderName="ICS Member"
+              memberNumber="OP-26-M-000001"
+              meta="Main Hall · QR check-in"
+              qrValue="https://ics-attendance.vercel.app"
+            />
+            <p className="mt-3 text-xs text-neutral-400">
+              After sign-in, this ticket carries your own OnePass QR.
             </p>
           </div>
         </div>

@@ -108,15 +108,17 @@ function startScene(
   scene.add(key);
 
   const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 40);
-  camera.position.set(0, 0.35, 12);
-  camera.lookAt(0, 0.1, 0);
+  camera.position.set(0, 0, 12);
+  camera.lookAt(0, 0, 0);
 
   const world = new RAPIER.World({ x: 0, y: -12, z: 0 });
   world.timestep = 1 / 60;
 
-  const FLOOR_Y = -FRUSTUM_HEIGHT / 2;
+  // Floor sits slightly inside the visible frame so settled pieces
+  // rest fully in view instead of flush against the bottom edge.
+  const FLOOR_TOP = -FRUSTUM_HEIGHT / 2 + 0.18;
   const floorBody = world.createRigidBody(
-    RAPIER.RigidBodyDesc.fixed().setTranslation(0, FLOOR_Y - 0.2, 0),
+    RAPIER.RigidBodyDesc.fixed().setTranslation(0, FLOOR_TOP - 0.2, 0),
   );
   world.createCollider(RAPIER.ColliderDesc.cuboid(30, 0.2, 4), floorBody);
 
@@ -132,7 +134,9 @@ function startScene(
 
   const pieces: Piece[] = [];
   const width0 = host.clientWidth || 800;
-  const count = Math.max(6, Math.min(16, Math.round(width0 / 85)));
+  const height0 = host.clientHeight || 188;
+  const initialHalfW = (FRUSTUM_HEIGHT / 2) * (width0 / height0);
+  const count = Math.max(6, Math.min(26, Math.round(width0 / 110)));
   let seed = 42;
   const rand = () => {
     seed = (seed * 1664525 + 1013904223) >>> 0;
@@ -142,7 +146,13 @@ function startScene(
   for (let i = 0; i < count; i += 1) {
     const isBall = i % 3 === 2;
     const size = 0.3 + rand() * 0.22;
-    const x = -6 + (12 * (i + 0.5)) / count + (rand() - 0.5) * 0.8;
+    const x = Math.max(
+      -initialHalfW + 0.6,
+      Math.min(
+        initialHalfW - 0.6,
+        -initialHalfW + ((2 * initialHalfW * (i + 0.5)) / count) + (rand() - 0.5) * 0.8,
+      ),
+    );
     const y = 1.6 + rand() * 1.6;
     const color = COLORS[i % COLORS.length];
     const material = new THREE.MeshStandardMaterial({
@@ -209,6 +219,8 @@ function startScene(
     syncMeshes();
     renderer.render(scene, camera);
   }
+  // Draw the spawn arrangement immediately, even before the loop runs.
+  renderFrame();
 
   if (reducedMotion) {
     // Settle once and draw a still frame; no loop, no interaction.
@@ -303,14 +315,13 @@ function startScene(
     raf = requestAnimationFrame(step);
     const elapsed = Math.min(now - lastTime, 100) / 1000;
     lastTime = now;
-    accumulator += elapsed;
-    let steps = 0;
-    while (accumulator >= 1 / 60 && steps < 3) {
+    // Accumulate across frames: discarding partial time here would
+    // freeze physics on 120Hz+ displays (frame time < step size).
+    accumulator = Math.min(accumulator + elapsed, 0.25);
+    while (accumulator >= 1 / 60) {
       world.step();
       accumulator -= 1 / 60;
-      steps += 1;
     }
-    if (steps === 0) accumulator = 0;
     renderFrame();
   }
 
