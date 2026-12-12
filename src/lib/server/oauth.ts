@@ -47,6 +47,18 @@ export function sanitizePrompt(value: string | null): string {
   return value && ALLOWED_PROMPTS.includes(value) ? value : "select_account";
 }
 
+/**
+ * Returns the prompt only when the caller explicitly asked for a valid
+ * one. Default sign-in must NOT send `prompt=select_account`: that forces
+ * the OnePass account picker on every login even when a valid OnePass
+ * session already exists (users report having to "sign in again" and
+ * re-pick their account every visit). Omitting prompt lets OnePass use
+ * the existing session silently when there is one.
+ */
+export function sanitizePromptParam(value: string | null): string | null {
+  return value && ALLOWED_PROMPTS.includes(value) ? value : null;
+}
+
 export function createPkcePair() {
   const verifier = randomBytes(32).toString("base64url");
   const challenge = createHash("sha256").update(verifier).digest("base64url");

@@ -1,16 +1,21 @@
 import { cookies } from "next/headers";
+import Link from "next/link";
 import { redirect } from "next/navigation";
-import { ArrowRight, CheckCircle, QrCode, ShieldCheck, UsersThree } from "@phosphor-icons/react/dist/ssr";
+import { ArrowRight, CheckCircle, QrCode, ShieldCheck, UsersThree, WarningCircle } from "@phosphor-icons/react/dist/ssr";
 import { Suspense, type ReactNode } from "react";
 
 import { AttendanceShell } from "@/components/attendance-shell";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   ACCESS_TOKEN_COOKIE,
   REFRESH_TOKEN_COOKIE,
 } from "@/lib/server/oauth";
 import {
   isAdminClaims,
-  tryResolveSession,
+  tryResolveSessionDetailed,
 } from "@/lib/server/onepass-auth";
 
 const AUTH_ERROR_MESSAGES: Record<string, string> = {
@@ -23,12 +28,18 @@ const AUTH_ERROR_MESSAGES: Record<string, string> = {
     "Sign-in is not configured on the server yet. Please contact the administrator.",
   session_expired:
     "Your OnePass session expired and could not be refreshed. Please sign in again.",
+  onepass_unavailable:
+    "OnePass could not be reached just now (it may be waking up). Your session was kept — please try again in a few seconds.",
+  account_inactive:
+    "This OnePass account is not active. Please contact an ICS administrator or sign in with a different account.",
   redirect_uri_mismatch:
-    "This app's callback URL is not registered for its OnePass client. In the Developer Console, register this exact redirect URI: the registered callback for production is https://ics-attendance.vercel.app/auth/callback.",
+    "This app's callback URL is not registered for its OnePass client. In the Developer Console, register this exact redirect URI: https://ics-attendance.vercel.app/auth/callback.",
   invalid_scope:
     "OnePass rejected a requested permission scope for this app. An ICS admin must approve the requested scopes (including operator.access and offline_access) in the Developer Console before sign-in can include them.",
   invalid_client:
     "The OnePass client credentials on this server were rejected. Check ONEPASS_OIDC_CLIENT_ID / ONEPASS_OIDC_CLIENT_SECRET in the deployment environment (never in browser code).",
+  login_required:
+    "Your OnePass session is no longer active. Please sign in again.",
 };
 
 async function SessionAwareHome({
@@ -43,9 +54,24 @@ async function SessionAwareHome({
 
   const jar = await cookies();
   const refreshToken = jar.get(REFRESH_TOKEN_COOKIE)?.value;
-  const claims = await tryResolveSession(jar.get(ACCESS_TOKEN_COOKIE)?.value);
+  const resolution = await tryResolveSessionDetailed(
+    jar.get(ACCESS_TOKEN_COOKIE)?.value,
+  );
 
-  if (!claims && refreshToken && !rawError) {
+  if (resolution.kind === "signed_in") {
+    const { claims } = resolution;
+    const admin = isAdminClaims(claims);
+    return (
+      <AttendanceShell
+        isAdmin={admin}
+        userLabel={claims.name ?? claims.email}
+        userPhoto={claims.picture ?? claims.photo_url}
+        roleLabel={admin ? "Administrator" : "Member"}
+      />
+    );
+  }
+
+  if (resolution.kind === "invalid_token" && refreshToken && !rawError) {
     // Access token expired but a refresh cookie survives. Refresh tokens
     // rotate atomically and a Server Component cannot write cookies, so
     // hand off to the refresh route handler, which exchanges, stores the
@@ -53,23 +79,29 @@ async function SessionAwareHome({
     redirect("/api/auth/onepass/refresh?next=%2F");
   }
 
-  if (!claims) return <LandingPage authError={rawError} />;
-  const admin = isAdminClaims(claims);
-  return (
-    <AttendanceShell
-      isAdmin={admin}
-      userLabel={claims.name ?? claims.email}
-      userPhoto={claims.picture ?? claims.photo_url}
-      roleLabel={admin ? "Administrator" : "Member"}
-    />
-  );
+  const derivedError =
+    rawError ??
+    (resolution.kind === "unavailable"
+      ? "onepass_unavailable"
+      : resolution.kind === "inactive"
+        ? "account_inactive"
+        : resolution.kind === "invalid_token"
+          ? "session_expired"
+          : undefined);
+
+  return <LandingPage authError={derivedError} />;
 }
 
 function LoadingShell() {
   return (
-    <main className="grid min-h-screen place-items-center bg-[#f5f6f8] text-slate-600">
+    <main className="grid min-h-screen place-items-center bg-background text-muted-foreground">
       <div className="flex items-center gap-3" role="status">
-        <ShieldCheck size={22} weight="bold" className="text-[#971b2f]" />
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src="https://eldrex.neocities.org/logo/inventory/logo-2.jpg"
+          alt=""
+          className="size-7 border object-cover"
+        />
         <p className="text-sm font-medium">Loading ICS Attendance…</p>
       </div>
     </main>
@@ -81,24 +113,58 @@ function LandingPage({ authError }: { authError?: string }) {
     ? (AUTH_ERROR_MESSAGES[authError] ??
       `OnePass sign-in failed (${authError}). Please try again.`)
     : undefined;
+  const isUnavailable = authError === "onepass_unavailable";
 
   return (
-    <main className="min-h-screen overflow-hidden bg-[#0b0d12] text-white">
-      <header className="border-b border-white/10 bg-[#0b0d12]/90 backdrop-blur">
+    <main className="dark min-h-screen overflow-hidden bg-neutral-950 text-neutral-50">
+      <header className="border-b border-white/10 bg-neutral-950/90 backdrop-blur">
         <div className="mx-auto flex max-w-7xl items-center justify-between px-6 py-5 lg:px-10">
           <div className="flex items-center gap-3">
-            <div className="grid size-10 place-items-center rounded-xl bg-[#971b2f]"><ShieldCheck size={22} weight="bold" /></div>
-            <div><p className="font-semibold">ICS Attendance</p><p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-slate-400">Powered by OnePass</p></div>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src="https://eldrex.neocities.org/logo/inventory/logo-2.jpg"
+              alt="ICS Attendance"
+              className="size-10 border border-white/15 object-cover"
+            />
+            <div>
+              <p className="font-semibold">ICS Attendance</p>
+              <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-neutral-400">
+                Powered by OnePass
+              </p>
+            </div>
           </div>
-          <a href="/api/auth/onepass/start?prompt=select_account" className="inline-flex items-center gap-2 rounded-lg bg-[#b3213a] px-4 py-2.5 text-sm font-semibold transition hover:bg-[#d02a47]">Sign in with OnePass <ArrowRight size={16} weight="bold" /></a>
+          {/* No prompt=… here: OnePass reuses its session silently when one
+              exists, and shows its account picker only when needed. */}
+          <Button asChild>
+            <a href="/api/auth/onepass/start">
+              Sign in with OnePass <ArrowRight size={16} weight="bold" />
+            </a>
+          </Button>
         </div>
       </header>
 
       {errorMessage && (
         <div className="mx-auto max-w-7xl px-6 pt-6 lg:px-10">
-          <p role="alert" className="rounded-xl border border-rose-300/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-100">
-            {errorMessage}
-          </p>
+          <Alert
+            variant="destructive"
+            className="border-red-400/40 bg-red-500/10 text-red-100"
+          >
+            <WarningCircle size={18} className="text-red-300" />
+            <AlertDescription role="alert">{errorMessage}</AlertDescription>
+          </Alert>
+          {isUnavailable && (
+            <p className="mt-2 text-xs text-neutral-400">
+              Still signed in with OnePass?{" "}
+              <Link href="/" className="underline underline-offset-4">
+                Reload this page
+              </Link>{" "}
+              or{" "}
+              <a href="/api/auth/onepass/start" className="underline underline-offset-4">
+                try signing in again
+              </a>
+              .
+            </p>
+          )}
         </div>
       )}
 
@@ -106,24 +172,110 @@ function LandingPage({ authError }: { authError?: string }) {
         <div className="absolute inset-0 -z-10 bg-[radial-gradient(circle_at_75%_20%,rgba(151,27,47,.35),transparent_36%),radial-gradient(circle_at_15%_80%,rgba(45,79,132,.22),transparent_34%)]" />
         <div className="mx-auto grid max-w-7xl gap-16 px-6 py-24 lg:grid-cols-[1.05fr_.95fr] lg:px-10 lg:py-32">
           <div className="self-center">
-            <p className="mb-5 text-xs font-bold uppercase tracking-[0.28em] text-[#ef6b82]">Campus operations platform</p>
-            <h1 className="max-w-3xl text-5xl font-bold leading-[1.05] tracking-tight sm:text-6xl">Attendance operations, built for trusted campus events.</h1>
-            <p className="mt-7 max-w-2xl text-lg leading-8 text-slate-300">Create events, assign verified operators, scan OnePass IDs, and keep every check-in tied to a real event record.</p>
-            <div className="mt-9 flex flex-wrap gap-3"><a href="/api/auth/onepass/start?prompt=select_account" className="inline-flex items-center gap-2 rounded-lg bg-white px-5 py-3 text-sm font-semibold text-[#8c1d27] transition hover:bg-rose-50">Open command center <ArrowRight size={17} weight="bold" /></a><a href="/api/auth/onepass/start?prompt=add_account" className="inline-flex items-center gap-2 rounded-lg border border-white/20 px-5 py-3 text-sm font-semibold text-white transition hover:border-white/50">Use a different OnePass account</a><a href="https://onepass-gdbe.onrender.com/docs" className="rounded-lg border border-white/20 px-5 py-3 text-sm font-semibold text-white transition hover:border-white/50">Read OnePass docs</a></div><p className="mt-4 text-xs leading-5 text-slate-400">Administrators, designated tool operators, and members all sign in with the same OnePass account — your role here is decided by OnePass, never by this page.</p>
-            <div className="mt-9 flex flex-wrap gap-5 text-sm text-slate-300"><span className="inline-flex items-center gap-2"><CheckCircle className="text-emerald-400" weight="fill" /> Server-authorized access</span><span className="inline-flex items-center gap-2"><CheckCircle className="text-emerald-400" weight="fill" /> Duplicate check-in protection</span></div>
+            <p className="mb-5 text-xs font-bold uppercase tracking-[0.28em] text-red-300">
+              Campus operations platform
+            </p>
+            <h1 className="max-w-3xl text-5xl font-bold leading-[1.05] tracking-tight sm:text-6xl">
+              Attendance operations, built for trusted campus events.
+            </h1>
+            <p className="mt-7 max-w-2xl text-lg leading-8 text-neutral-300">
+              Create events, assign verified operators, scan OnePass IDs, and keep
+              every check-in tied to a real event record.
+            </p>
+            <div className="mt-9 flex flex-wrap gap-3">
+              <Button asChild size="lg" variant="secondary">
+                <a href="/api/auth/onepass/start">
+                  Open command center <ArrowRight size={17} weight="bold" />
+                </a>
+              </Button>
+              <Button asChild size="lg" variant="outline" className="border-white/25 bg-transparent text-neutral-50 hover:bg-white/10 hover:text-white">
+                <a href="/api/auth/onepass/start?prompt=add_account">
+                  Use a different OnePass account
+                </a>
+              </Button>
+              <Button asChild size="lg" variant="ghost" className="text-neutral-50 hover:bg-white/10 hover:text-white">
+                <a href="https://onepass-gdbe.onrender.com/docs">Read OnePass docs</a>
+              </Button>
+            </div>
+            <p className="mt-4 text-xs leading-5 text-neutral-400">
+              Administrators, designated tool operators, and members all sign in
+              with the same OnePass account — your role here is decided by
+              OnePass, never by this page.
+            </p>
+            <div className="mt-9 flex flex-wrap gap-5 text-sm text-neutral-300">
+              <span className="inline-flex items-center gap-2">
+                <CheckCircle className="text-emerald-400" weight="fill" /> Server-authorized access
+              </span>
+              <span className="inline-flex items-center gap-2">
+                <CheckCircle className="text-emerald-400" weight="fill" /> Duplicate check-in protection
+              </span>
+            </div>
           </div>
-          <div className="rounded-3xl border border-white/10 bg-white/[.06] p-5 shadow-2xl shadow-black/30"><div className="rounded-2xl border border-white/10 bg-[#f5f6f8] p-5 text-slate-900"><div className="flex items-center justify-between border-b border-slate-200 pb-4"><div><p className="text-xs font-bold uppercase tracking-widest text-[#971b2f]">AdminShell</p><h2 className="mt-1 text-xl font-bold">Attendance command center</h2></div><div className="rounded-lg bg-[#971b2f] p-2 text-white"><QrCode size={25} weight="bold" /></div></div><div className="mt-5 grid grid-cols-2 gap-3"><div className="rounded-xl border border-slate-200 bg-white p-4"><p className="text-xs text-slate-500">Active events</p><p className="mt-2 text-3xl font-bold">04</p></div><div className="rounded-xl border border-slate-200 bg-white p-4"><p className="text-xs text-slate-500">Present today</p><p className="mt-2 text-3xl font-bold">128</p></div></div><div className="mt-3 rounded-xl border border-slate-200 bg-white p-4"><div className="flex items-center justify-between"><p className="font-semibold">Freshers orientation</p><span className="rounded-full bg-emerald-100 px-2 py-1 text-xs font-semibold text-emerald-700">OPEN</span></div><p className="mt-2 text-sm text-slate-500">Main hall · QR check-in enabled</p><div className="mt-4 h-2 rounded-full bg-slate-100"><div className="h-2 w-2/3 rounded-full bg-[#971b2f]" /></div></div></div></div>
+
+          <Card className="border-white/10 bg-white/[.06] p-0 text-neutral-50 shadow-none">
+            <CardContent className="p-5">
+              <Card className="bg-neutral-100 text-neutral-900">
+                <CardHeader className="flex-row items-center justify-between border-b border-neutral-200 pb-4">
+                  <div>
+                    <Badge variant="secondary" className="mb-2">AdminShell</Badge>
+                    <CardTitle className="text-xl">Attendance command center</CardTitle>
+                  </div>
+                  <div className="bg-primary p-2 text-primary-foreground">
+                    <QrCode size={25} weight="bold" />
+                  </div>
+                </CardHeader>
+                <CardContent className="space-y-3 pt-4">
+                  <div className="grid grid-cols-2 gap-3">
+                    <Card className="p-4">
+                      <p className="text-xs text-neutral-500">Active events</p>
+                      <p className="mt-2 text-3xl font-bold">04</p>
+                    </Card>
+                    <Card className="p-4">
+                      <p className="text-xs text-neutral-500">Present today</p>
+                      <p className="mt-2 text-3xl font-bold">128</p>
+                    </Card>
+                  </div>
+                  <Card className="p-4">
+                    <div className="flex items-center justify-between">
+                      <p className="font-semibold">Freshers orientation</p>
+                      <Badge className="bg-emerald-600 text-white">OPEN</Badge>
+                    </div>
+                    <p className="mt-2 text-sm text-neutral-500">Main hall · QR check-in enabled</p>
+                    <div className="mt-4 h-2 bg-neutral-200">
+                      <div className="h-2 w-2/3 bg-primary" />
+                    </div>
+                  </Card>
+                </CardContent>
+              </Card>
+            </CardContent>
+          </Card>
         </div>
       </section>
 
-      <section className="border-t border-white/10 bg-white/[.03]"><div className="mx-auto grid max-w-7xl gap-5 px-6 py-16 md:grid-cols-3 lg:px-10"><Feature icon={<QrCode size={24} />} title="Fast QR check-in" text="Use a phone camera to verify OnePass credentials at the gate without exposing student profile data." /><Feature icon={<UsersThree size={24} />} title="Scoped operators" text="Give event helpers only the permissions and event access they need." /><Feature icon={<ShieldCheck size={24} />} title="OnePass governance" text="Administrator access, OAuth consent, and verification decisions stay enforced by OnePass." /></div></section>
-      <footer className="border-t border-white/10 px-6 py-8 text-center text-sm text-slate-400">ICS Attendance · A campus operations application integrated with OnePass.</footer>
+      <section className="border-t border-white/10 bg-white/[.03]">
+        <div className="mx-auto grid max-w-7xl gap-5 px-6 py-16 md:grid-cols-3 lg:px-10">
+          <Feature icon={<QrCode size={24} />} title="Fast QR check-in" text="Use a phone camera to verify OnePass credentials at the gate without exposing student profile data." />
+          <Feature icon={<UsersThree size={24} />} title="Scoped operators" text="Give event helpers only the permissions and event access they need." />
+          <Feature icon={<ShieldCheck size={24} />} title="OnePass governance" text="Administrator access, OAuth consent, and verification decisions stay enforced by OnePass." />
+        </div>
+      </section>
+      <footer className="border-t border-white/10 px-6 py-8 text-center text-sm text-neutral-400">
+        ICS Attendance · A campus operations application integrated with OnePass.
+      </footer>
     </main>
   );
 }
 
 function Feature({ icon, title, text }: { icon: ReactNode; title: string; text: string }) {
-  return <article className="rounded-2xl border border-white/10 bg-white/[.04] p-6"><div className="grid size-11 place-items-center rounded-xl bg-[#971b2f]/20 text-[#ef6b82]">{icon}</div><h2 className="mt-5 text-lg font-semibold">{title}</h2><p className="mt-2 text-sm leading-6 text-slate-400">{text}</p></article>;
+  return (
+    <Card className="border-white/10 bg-white/[.04] text-neutral-50">
+      <CardContent className="p-6">
+        <div className="mb-5 grid size-11 place-items-center bg-primary/20 text-red-200">{icon}</div>
+        <h2 className="mb-2 text-lg font-semibold">{title}</h2>
+        <p className="text-sm leading-6 text-neutral-400">{text}</p>
+      </CardContent>
+    </Card>
+  );
 }
 
 export default function Home({

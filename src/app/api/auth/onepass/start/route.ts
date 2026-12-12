@@ -7,7 +7,7 @@ import {
   oauthConfig,
   OAUTH_STATE_COOKIE,
   PKCE_VERIFIER_COOKIE,
-  sanitizePrompt,
+  sanitizePromptParam,
   sessionCookieOptions,
 } from "@/lib/server/oauth";
 import { grantedSignInScopes } from "@/lib/server/onepass-integration";
@@ -28,14 +28,16 @@ export async function GET(request: NextRequest) {
     url.searchParams.set("state", state);
     url.searchParams.set("code_challenge", challenge);
     url.searchParams.set("code_challenge_method", "S256");
-    url.searchParams.set(
-      "prompt",
-      sanitizePrompt(request.nextUrl.searchParams.get("prompt")),
-    );
+    const prompt = sanitizePromptParam(request.nextUrl.searchParams.get("prompt"));
+    if (prompt) url.searchParams.set("prompt", prompt);
 
     const response = NextResponse.redirect(url);
-    response.cookies.set(OAUTH_STATE_COOKIE, state, sessionCookieOptions(600));
-    response.cookies.set(PKCE_VERIFIER_COOKIE, verifier, sessionCookieOptions(600));
+    // 1h (not 10m): the OnePass account picker can sit on a loading
+    // spinner for several minutes on a cold Render instance; the state
+    // and PKCE cookies must still be alive when the user finally picks
+    // an account and OnePass redirects back.
+    response.cookies.set(OAUTH_STATE_COOKIE, state, sessionCookieOptions(3600));
+    response.cookies.set(PKCE_VERIFIER_COOKIE, verifier, sessionCookieOptions(3600));
     return response;
   } catch (error) {
     return errorResponse(error);

@@ -1,6 +1,6 @@
 import { connection, NextRequest, NextResponse } from "next/server";
 
-import { errorResponse, fetchSignal, HttpError } from "@/lib/server/http";
+import { fetchSignal, HttpError } from "@/lib/server/http";
 import {
   ACCESS_TOKEN_COOKIE,
   OAUTH_STATE_COOKIE,
@@ -125,9 +125,13 @@ export async function GET(request: NextRequest) {
     }
     return response;
   } catch (error) {
+    // The callback must ALWAYS land back on the app with an explanation —
+    // a bare 500/502 here is what users experience as a dead spinner
+    // followed by "I have to sign in again".
     if (error instanceof HttpError) {
       return redirectWithError(request, error.code);
     }
-    return errorResponse(error);
+    console.error("OnePass callback failed unexpectedly", error);
+    return redirectWithError(request, "oauth_token_exchange_failed");
   }
 }

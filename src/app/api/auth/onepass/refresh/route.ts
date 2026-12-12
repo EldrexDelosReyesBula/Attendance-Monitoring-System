@@ -39,10 +39,10 @@ function safeNextPath(request: NextRequest): string | null {
 
 async function handleRefresh(request: NextRequest, asRedirect: boolean) {
   const nextPath = asRedirect ? safeNextPath(request) : null;
-  const fail = (status: number, message: string) => {
+  const fail = (status: number, message: string, code = "session_expired") => {
     if (asRedirect) {
       const response = NextResponse.redirect(
-        new URL("/?auth_error=session_expired", request.url),
+        new URL(`/?auth_error=${code}`, request.url),
       );
       clearSessionCookies(response);
       return response;
@@ -74,6 +74,10 @@ async function handleRefresh(request: NextRequest, asRedirect: boolean) {
   } catch (error) {
     if (error instanceof HttpError && error.status === 401) {
       return fail(401, error.message);
+    }
+    if (error instanceof HttpError && error.status === 403) {
+      // Account inactive/suspended: session cannot be used; clear it.
+      return fail(403, error.message, "account_inactive");
     }
     if (asRedirect) {
       // Transient upstream failure: keep the refresh cookie so a manual

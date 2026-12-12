@@ -4,6 +4,7 @@ import {
   configError,
   fetchSignal,
   forbidden,
+  HttpError,
   unauthorized,
   upstreamError,
 } from "@/lib/server/http";
@@ -45,19 +46,26 @@ export function getOnePassIssuer(): string {
   return issuer;
 }
 
-export async function fetchUserInfo(token: string): Promise<OnePassClaims> {
+async function fetchUserInfoOnce(token: string): Promise<OnePassClaims> {
   let response: Response;
   try {
     response = await fetch(`${getOnePassIssuer()}/oauth/userinfo`, {
       headers: { authorization: `Bearer ${token}`, accept: "application/json" },
       cache: "no-store",
-      ...fetchSignal(),
+      ...fetchSignal(20_000),
     });
   } catch {
     throw upstreamError();
   }
 
-  if (response.status === 401 || response.status === 403) {
+  if (response.status === 401) {
+    throw unauthorized("OnePass access token is invalid or expired");
+  }
+  if (response.status === 403) {
+    const body = await response.text().catch(() => "");
+    if (/not active|suspended|deactivated|inactive/i.test(body)) {
+      throw forbidden("This OnePass account is not active");
+    }
     throw unauthorized("OnePass access token is invalid or expired");
   }
   if (!response.ok) {
@@ -75,6 +83,24 @@ export async function fetchUserInfo(token: string): Promise<OnePassClaims> {
     throw forbidden("This OnePass account is not active");
   }
   return claims;
+}
+
+/**
+ * Userinfo with one retry on transient failures. OnePass runs on a free
+ * Render instance that cold-starts slowly; a single timeout must never
+ * be mistaken for "signed out" (it previously bounced valid sessions
+ * back to the landing page with no explanation).
+ */
+export async function fetchUserInfo(token: string): Promise<OnePassClaims> {
+  try {
+    return await fetchUserInfoOnce(token);
+  } catch (error) {
+    if (error instanceof HttpError && error.status === 502) {
+      await new Promise((resolve) => setTimeout(resolve, 750));
+      return fetchUserInfoOnce(token);
+    }
+    throw error;
+  }
 }
 
 /** Backwards-compatible name used by existing routes. */
@@ -304,5 +330,31 @@ export async function tryResolveSession(
     return await fetchUserInfo(accessToken);
   } catch {
     return null;
+  }
+}
+
+export type SessionResolution =
+  | { kind: "signed_in"; claims: OnePassClaims }
+  | { kind: "none" }
+  | { kind: "invalid_token" }
+  | { kind: "unavailable" }
+  | { kind: "inactive" };
+
+/**
+ * Detailed resolution for the home page so transient OnePass outages are
+ * never presented as "signed out": `invalid_token` triggers the refresh
+ * redirect, `unavailable` keeps the cookies and shows a retry message,
+ * `inactive` shows an account-status message.
+ */
+export async function tryResolveSessionDetailed(
+  accessToken: string | undefined,
+): Promise<SessionResolution> {
+  if (!accessToken) return { kind: "none" };
+  try {
+    return { kind: "signed_in", claims: await fetchUserInfo(accessToken) };
+  } catch (error) {
+    if (error instanceof HttpError && error.status === 401) return { kind: "invalid_token" };
+    if (error instanceof HttpError && error.status === 403) return { kind: "inactive" };
+    return { kind: "unavailable" };
   }
 }
