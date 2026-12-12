@@ -174,7 +174,7 @@ export function EventTicket({
               >
                 <div className="flex items-start justify-between gap-3">
                   <p
-                    className="max-w-[72%] truncate whitespace-nowrap uppercase tracking-[0.18em] text-neutral-300"
+                    className="max-w-[72%] uppercase leading-relaxed tracking-[0.18em] text-neutral-300"
                     style={{ fontSize: smallFontSize }}
                   >
                     ICS · OnePass // {title}
