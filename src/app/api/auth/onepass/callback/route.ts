@@ -6,6 +6,7 @@ import {
   OAUTH_STATE_COOKIE,
   oauthConfig,
   PKCE_VERIFIER_COOKIE,
+  requestOrigin,
   resolveRedirectUri,
   REFRESH_TOKEN_COOKIE,
   REFRESH_TOKEN_COOKIE_MAX_AGE,
@@ -63,7 +64,7 @@ export async function GET(request: NextRequest) {
           grant_type: "authorization_code",
           code,
           // Must be byte-identical to the authorize request (same derivation).
-          redirect_uri: resolveRedirectUri(request.nextUrl.origin),
+          redirect_uri: resolveRedirectUri(requestOrigin(request.headers, request.nextUrl.origin)),
           client_id: config.clientId,
           ...(process.env.ONEPASS_OIDC_CLIENT_SECRET
             ? { client_secret: process.env.ONEPASS_OIDC_CLIENT_SECRET }

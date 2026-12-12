@@ -7,6 +7,7 @@ import {
   oauthConfig,
   OAUTH_STATE_COOKIE,
   PKCE_VERIFIER_COOKIE,
+  requestOrigin,
   resolveRedirectUri,
   sanitizePromptParam,
   sessionCookieOptions,
@@ -20,7 +21,7 @@ export async function GET(request: NextRequest) {
   await connection();
   try {
     const config = oauthConfig();
-    const redirectUri = resolveRedirectUri(request.nextUrl.origin);
+    const redirectUri = resolveRedirectUri(requestOrigin(request.headers, request.nextUrl.origin));
 
     // Fail fast with an actionable message when this environment's
     // callback is not registered in the OnePass Developer Console

@@ -28,6 +28,23 @@ export function oauthConfig() {
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1"]);
 
 /**
+ * Public origin of the incoming request. On serverless platforms
+ * (Vercel) `nextUrl.origin` is the internal function origin
+ * (`http://localhost:3000`) — NOT the public host — so the Host /
+ * X-Forwarded-Host headers are authoritative for redirect derivation.
+ */
+export function requestOrigin(headers: Headers, fallbackOrigin: string): string {
+  const forwardedHost = headers.get("x-forwarded-host")?.split(",")[0]?.trim();
+  const host = forwardedHost || headers.get("host")?.trim();
+  if (!host) return fallbackOrigin;
+  const forwardedProto = headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
+  const hostname = host.replace(/:\d+$/, "").toLowerCase();
+  const proto =
+    forwardedProto || (LOCAL_HOSTS.has(hostname) ? "http" : "https");
+  return `${proto}://${host}`;
+}
+
+/**
  * Redirect URI for the current environment.
  *
  * Production/preview hosts use the configured ONEPASS_REDIRECT_URI (exact
