@@ -33,6 +33,7 @@ export const DESIRED_SIGN_IN_SCOPES = [
   "email",
   "student_id",
   "avatar",
+  "qr",
   "notification.send",
   "operator.access",
   "offline_access",

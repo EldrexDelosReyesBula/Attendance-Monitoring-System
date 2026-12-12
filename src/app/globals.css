@@ -117,6 +117,89 @@
   --font-mono: var(--font-lyra-mono);
 }
 
+/* ---- Motion: entrance, view transitions, holographic sheen ---- */
+@keyframes lyra-rise {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes holo-drift {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+@keyframes holo-sweep {
+  0% {
+    transform: translateX(-120%) skewX(-18deg);
+    opacity: 0;
+  }
+  15% {
+    opacity: 1;
+  }
+  55%,
+  100% {
+    transform: translateX(240%) skewX(-18deg);
+    opacity: 0;
+  }
+}
+
+.animate-rise {
+  animation: lyra-rise 0.7s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.holo-ticket {
+  background:
+    radial-gradient(120% 140% at 15% 0%, rgba(228, 28, 61, 0.28) 0%, transparent 55%),
+    radial-gradient(120% 160% at 90% 100%, rgba(45, 120, 220, 0.24) 0%, transparent 55%),
+    linear-gradient(120deg, #141417, #1d1d21 45%, #131316);
+  background-size: 180% 180%, 180% 180%, 100% 100%;
+  animation: holo-drift 14s ease-in-out infinite;
+}
+
+.holo-sheen {
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+.holo-sheen::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 45%;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(255, 255, 255, 0.14),
+    rgba(255, 255, 255, 0.03),
+    transparent
+  );
+  animation: holo-sweep 5.5s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-rise,
+  .holo-ticket,
+  .holo-sheen::after {
+    animation: none !important;
+  }
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;

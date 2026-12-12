@@ -5,10 +5,11 @@ import { ArrowRight, CheckCircle, QrCode, ShieldCheck, UsersThree, WarningCircle
 import { Suspense, type ReactNode } from "react";
 
 import { AttendanceShell } from "@/components/attendance-shell";
+import { EventTicket } from "@/components/event-ticket";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import {
   ACCESS_TOKEN_COOKIE,
   REFRESH_TOKEN_COOKIE,
@@ -67,6 +68,12 @@ async function SessionAwareHome({
         userLabel={claims.name ?? claims.email}
         userPhoto={claims.picture ?? claims.photo_url}
         roleLabel={admin ? "Administrator" : "Member"}
+        memberNumber={
+          typeof claims.member_number === "string" ? claims.member_number : undefined
+        }
+        qrPayload={
+          typeof claims.qr_payload === "string" ? claims.qr_payload : undefined
+        }
       />
     );
   }
@@ -115,8 +122,31 @@ function LandingPage({ authError }: { authError?: string }) {
     : undefined;
   const isUnavailable = authError === "onepass_unavailable";
 
+  const jsonLd = {
+    "@context": "https://schema.org",
+    "@type": "WebApplication",
+    name: "ICS Attendance Monitoring System",
+    url: "https://ics-attendance.vercel.app",
+    applicationCategory: "BusinessApplication",
+    operatingSystem: "Any",
+    description:
+      "OnePass single sign-on event attendance for the Integrated Computer Society at Navotas Polytechnic College. Administrators create events, designated OnePass tool operators scan verified member QR codes.",
+    publisher: {
+      "@type": "Organization",
+      name: "Integrated Computer Society",
+      parentOrganization: {
+        "@type": "CollegeOrUniversity",
+        name: "Navotas Polytechnic College",
+      },
+    },
+  };
+
   return (
     <main className="dark min-h-screen overflow-hidden bg-neutral-950 text-neutral-50">
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
+      />
       <header className="border-b border-white/10 bg-neutral-950/90 backdrop-blur">
         <div className="mx-auto flex max-w-7xl items-center justify-between px-6 py-5 lg:px-10">
           <div className="flex items-center gap-3">
@@ -170,8 +200,8 @@ function LandingPage({ authError }: { authError?: string }) {
 
       <section className="relative isolate">
         <div className="absolute inset-0 -z-10 bg-[radial-gradient(circle_at_75%_20%,rgba(151,27,47,.35),transparent_36%),radial-gradient(circle_at_15%_80%,rgba(45,79,132,.22),transparent_34%)]" />
-        <div className="mx-auto grid max-w-7xl gap-16 px-6 py-24 lg:grid-cols-[1.05fr_.95fr] lg:px-10 lg:py-32">
-          <div className="self-center">
+        <div className="mx-auto grid max-w-7xl items-center gap-16 px-6 py-24 lg:grid-cols-[1.05fr_.95fr] lg:px-10 lg:py-32">
+          <div className="animate-rise self-center">
             <p className="mb-5 text-xs font-bold uppercase tracking-[0.28em] text-red-300">
               Campus operations platform
             </p>
@@ -212,43 +242,77 @@ function LandingPage({ authError }: { authError?: string }) {
             </div>
           </div>
 
-          <Card className="border-white/10 bg-white/[.06] p-0 text-neutral-50 shadow-none">
-            <CardContent className="p-5">
-              <Card className="bg-neutral-100 text-neutral-900">
-                <CardHeader className="flex-row items-center justify-between border-b border-neutral-200 pb-4">
-                  <div>
-                    <Badge variant="secondary" className="mb-2">AdminShell</Badge>
-                    <CardTitle className="text-xl">Attendance command center</CardTitle>
-                  </div>
-                  <div className="bg-primary p-2 text-primary-foreground">
-                    <QrCode size={25} weight="bold" />
-                  </div>
-                </CardHeader>
-                <CardContent className="space-y-3 pt-4">
-                  <div className="grid grid-cols-2 gap-3">
-                    <Card className="p-4">
-                      <p className="text-xs text-neutral-500">Active events</p>
-                      <p className="mt-2 text-3xl font-bold">04</p>
-                    </Card>
-                    <Card className="p-4">
-                      <p className="text-xs text-neutral-500">Present today</p>
-                      <p className="mt-2 text-3xl font-bold">128</p>
-                    </Card>
-                  </div>
-                  <Card className="p-4">
-                    <div className="flex items-center justify-between">
-                      <p className="font-semibold">Freshers orientation</p>
-                      <Badge className="bg-emerald-600 text-white">OPEN</Badge>
-                    </div>
-                    <p className="mt-2 text-sm text-neutral-500">Main hall · QR check-in enabled</p>
-                    <div className="mt-4 h-2 bg-neutral-200">
-                      <div className="h-2 w-2/3 bg-primary" />
-                    </div>
-                  </Card>
-                </CardContent>
-              </Card>
-            </CardContent>
-          </Card>
+          <div
+            className="animate-rise transition-transform duration-500 hover:-translate-y-1"
+            style={{ animationDelay: "150ms" }}
+          >
+            <div className="mb-3 flex items-center justify-between">
+              <Badge variant="secondary">AdminShell · Member pass</Badge>
+              <span className="text-[11px] uppercase tracking-[0.2em] text-neutral-400">
+                Holographic ticket
+              </span>
+            </div>
+            <EventTicket
+              title="Freshers Orientation 2026"
+              holderName="ICS Member"
+              memberNumber="OP-26-M-000001"
+              meta="Main Hall · QR check-in"
+              qrValue="https://ics-attendance.vercel.app"
+            />
+            <p className="mt-3 text-xs leading-5 text-neutral-400">
+              Live-generated QR. After OnePass sign-in, this ticket carries{" "}
+              <em>your own</em> signed OnePass QR payload — operators scan it at
+              the gate and OnePass verifies it. No account data is exposed by
+              scanning.
+            </p>
+            <div className="mt-5 flex flex-wrap gap-2">
+              {["OnePass SSO + PKCE", "Tool Operator checks", "CardShell analytics", "RA 10173"] .map(
+                (chip) => (
+                  <Badge
+                    key={chip}
+                    variant="outline"
+                    className="border-white/20 text-neutral-200"
+                  >
+                    {chip}
+                  </Badge>
+                ),
+              )}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section className="border-t border-white/10">
+        <div className="mx-auto max-w-7xl px-6 py-16 lg:px-10">
+          <p className="text-xs font-bold uppercase tracking-[0.28em] text-red-300">
+            How check-in works
+          </p>
+          <h2 className="mt-3 text-3xl font-bold tracking-tight">Three steps, zero shared passwords</h2>
+          <div className="mt-10 grid gap-px border border-white/10 bg-white/10 md:grid-cols-3">
+            {[
+              {
+                step: "01",
+                title: "Sign in with OnePass",
+                text: "Members, operators, and administrators authenticate through OnePass OIDC. This app never sees a OnePass password; roles come from verified claims.",
+              },
+              {
+                step: "02",
+                title: "Admin opens an event",
+                text: "An ICS administrator creates the event and opens QR check-in. Designated tool operators are scoped to exactly that event — nothing more.",
+              },
+              {
+                step: "03",
+                title: "Scan. Verified. Recorded.",
+                text: "The operator scans the member’s signed OnePass QR. OnePass organizer verification decides validity; attendance is written once, duplicates rejected.",
+              },
+            ].map((item) => (
+              <div key={item.step} className="group bg-neutral-950 p-6 transition-colors hover:bg-neutral-900">
+                <p className="text-sm font-bold text-red-300">{item.step}</p>
+                <h3 className="mt-3 text-lg font-semibold">{item.title}</h3>
+                <p className="mt-2 text-sm leading-6 text-neutral-400">{item.text}</p>
+              </div>
+            ))}
+          </div>
         </div>
       </section>
 

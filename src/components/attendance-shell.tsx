@@ -7,6 +7,7 @@ import {
   ClipboardText,
   Gear,
   House,
+  IdentificationCard,
   MapPin,
   Plus,
   QrCode,
@@ -17,12 +18,19 @@ import {
 } from "@phosphor-icons/react";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import type { AdminShellUser } from "@icsnpc/onepass-admin-bridge";
+
+import { EventTicket } from "@/components/event-ticket";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  initAdminShellBridge,
+  reportShellHeight,
+} from "@/lib/adminshell-bridge";
 
-type View = "overview" | "events" | "operators" | "check-in" | "settings";
+type View = "overview" | "events" | "operators" | "check-in" | "pass" | "settings";
 type EventStatus = "DRAFT" | "SCHEDULED" | "OPEN" | "PAUSED" | "CLOSED";
 type AttendanceEvent = {
   id: string;
@@ -48,6 +56,7 @@ const navItems: Array<{ id: View; label: string; icon: typeof House }> = [
   { id: "events", label: "Events", icon: ClipboardText },
   { id: "operators", label: "Operators", icon: UsersThree },
   { id: "check-in", label: "Check-in", icon: QrCode },
+  { id: "pass", label: "My Pass", icon: IdentificationCard },
   { id: "settings", label: "Settings", icon: Gear },
 ];
 
@@ -118,11 +127,15 @@ export function AttendanceShell({
   userLabel,
   userPhoto,
   roleLabel,
+  memberNumber,
+  qrPayload,
 }: {
   isAdmin: boolean;
   userLabel?: string;
   userPhoto?: string;
   roleLabel?: string;
+  memberNumber?: string;
+  qrPayload?: string;
 }) {
   const [view, setView] = useState<View>("overview");
   const [events, setEvents] = useState<AttendanceEvent[]>([]);
@@ -130,6 +143,17 @@ export function AttendanceShell({
   const [search, setSearch] = useState("");
   const [notice, setNotice] = useState("");
   const [showCreate, setShowCreate] = useState(false);
+  const [checkInEventId, setCheckInEventId] = useState("");
+  const [bridgeUser, setBridgeUser] = useState<AdminShellUser | null>(null);
+
+  // AdminShell iframe bridge: handshake + height reporting when embedded
+  // in the OnePass Admin Console canvas; no-op in a normal browser tab.
+  useEffect(() => {
+    return initAdminShellBridge((user) => setBridgeUser(user));
+  }, []);
+  useEffect(() => {
+    reportShellHeight();
+  }, [view, events.length, loading]);
 
   const loadEvents = useCallback(async () => {
     setLoading(true);
@@ -271,6 +295,14 @@ export function AttendanceShell({
                 )}
               </span>
             )}
+            {bridgeUser && (
+              <span
+                className="hidden border border-emerald-600/40 bg-emerald-50 px-2 py-1 text-[10px] font-bold uppercase tracking-wide text-emerald-700 lg:block"
+                title={`AdminShell bridge connected as ${bridgeUser.name}`}
+              >
+                AdminShell connected
+              </span>
+            )}
             <Button asChild size="sm" variant="destructive">
               <a href="/api/auth/onepass/logout">Sign out</a>
             </Button>
@@ -353,34 +385,45 @@ export function AttendanceShell({
               </div>
             )}
 
-            {view === "overview" && (
-              <Overview
-                events={events}
-                canManage={isAdmin}
-                onCreate={() => setShowCreate(true)}
-                onViewEvents={() => setView("events")}
-              />
-            )}
-            {view === "events" && (
-              <EventsView
-                events={filteredEvents}
-                search={search}
-                onSearch={setSearch}
-                canManage={isAdmin}
-                onCreate={() => setShowCreate(true)}
-                onStatusChange={updateEventStatus}
-              />
-            )}
-            {view === "operators" && <OperatorsView events={events} isAdmin={isAdmin} />}
-            {view === "check-in" && (
-              <CheckInView
-                events={events}
-                isAdmin={isAdmin}
-                onNotice={setNotice}
-                onCheckedIn={() => void loadEvents()}
-              />
-            )}
-            {view === "settings" && <SettingsView onNotice={setNotice} isAdmin={isAdmin} />}
+            <div key={view} className="animate-rise">
+              {view === "overview" && (
+                <Overview
+                  events={events}
+                  canManage={isAdmin}
+                  onCreate={() => setShowCreate(true)}
+                  onViewEvents={() => setView("events")}
+                />
+              )}
+              {view === "events" && (
+                <EventsView
+                  events={filteredEvents}
+                  search={search}
+                  onSearch={setSearch}
+                  canManage={isAdmin}
+                  onCreate={() => setShowCreate(true)}
+                  onStatusChange={updateEventStatus}
+                  onUseForCheckin={(id) => {
+                    setCheckInEventId(id);
+                    setView("check-in");
+                  }}
+                />
+              )}
+              {view === "operators" && <OperatorsView events={events} isAdmin={isAdmin} />}
+              {view === "check-in" && (
+                <CheckInView
+                  events={events}
+                  isAdmin={isAdmin}
+                  eventId={checkInEventId}
+                  onEventIdChange={setCheckInEventId}
+                  onNotice={setNotice}
+                  onCheckedIn={() => void loadEvents()}
+                />
+              )}
+              {view === "pass" && (
+                <PassView userLabel={userLabel} memberNumber={memberNumber} qrPayload={qrPayload} />
+              )}
+              {view === "settings" && <SettingsView onNotice={setNotice} isAdmin={isAdmin} />}
+            </div>
           </div>
         </main>
       </div>
@@ -488,6 +531,14 @@ function Overview({
   );
 }
 
+const STATUS_BAR: Record<EventStatus, string> = {
+  DRAFT: "border-l-slate-400",
+  SCHEDULED: "border-l-blue-500",
+  OPEN: "border-l-emerald-500",
+  PAUSED: "border-l-amber-500",
+  CLOSED: "border-l-slate-300",
+};
+
 function EventsView({
   events,
   search,
@@ -495,6 +546,7 @@ function EventsView({
   canManage,
   onCreate,
   onStatusChange,
+  onUseForCheckin,
 }: {
   events: AttendanceEvent[];
   search: string;
@@ -502,6 +554,7 @@ function EventsView({
   canManage: boolean;
   onCreate: () => void;
   onStatusChange: (id: string, status: EventStatus) => void;
+  onUseForCheckin: (id: string) => void;
 }) {
   return (
     <>
@@ -530,12 +583,17 @@ function EventsView({
       />
       <div className="space-y-4">
         {events.map((event) => (
-          <article key={event.id} className="rounded-none border bg-card p-5">
-            <div className="flex flex-col justify-between gap-5 lg:flex-row lg:items-center">
+          <article
+            key={event.id}
+            className={`group relative overflow-hidden border border-l-4 bg-card p-5 transition-shadow hover:shadow-[0_2px_0_0_var(--primary)] ${STATUS_BAR[event.status] ?? "border-l-slate-300"}`}
+          >
+            {event.status === "OPEN" && <div className="holo-sheen" aria-hidden="true" />}
+            <div className="relative flex flex-col justify-between gap-5 lg:flex-row lg:items-center">
               <div>
                 <div className="flex flex-wrap items-center gap-3">
                   <h2 className="text-lg font-bold">{event.title}</h2>
                   <Status status={event.status} />
+                  <span className="text-xs text-muted-foreground">{event.present} present</span>
                 </div>
                 <p className="mt-2 flex items-center gap-1.5 text-sm text-muted-foreground">
                   <MapPin size={16} />
@@ -554,19 +612,26 @@ function EventsView({
                   ))}
                 </div>
               </div>
-              <select
-                value={event.status}
-                disabled={!canManage}
-                onChange={(item) => void onStatusChange(event.id, item.target.value as EventStatus)}
-                className="rounded-none border bg-card px-3 py-2 text-xs font-semibold disabled:opacity-60"
-                aria-label={`Change status for ${event.title}`}
-              >
-                <option>DRAFT</option>
-                <option>OPEN</option>
-                <option>SCHEDULED</option>
-                <option>PAUSED</option>
-                <option>CLOSED</option>
-              </select>
+              <div className="flex items-center gap-2">
+                {event.status === "OPEN" && (
+                  <Button type="button" size="sm" onClick={() => onUseForCheckin(event.id)}>
+                    <QrCode size={15} /> Check in here
+                  </Button>
+                )}
+                <select
+                  value={event.status}
+                  disabled={!canManage}
+                  onChange={(item) => void onStatusChange(event.id, item.target.value as EventStatus)}
+                  className="rounded-none border bg-card px-3 py-2 text-xs font-semibold disabled:opacity-60"
+                  aria-label={`Change status for ${event.title}`}
+                >
+                  <option>DRAFT</option>
+                  <option>OPEN</option>
+                  <option>SCHEDULED</option>
+                  <option>PAUSED</option>
+                  <option>CLOSED</option>
+                </select>
+              </div>
             </div>
           </article>
         ))}
@@ -715,15 +780,19 @@ function OperatorsView({ events, isAdmin }: { events: AttendanceEvent[]; isAdmin
 function CheckInView({
   events,
   isAdmin,
+  eventId,
+  onEventIdChange,
   onNotice,
   onCheckedIn,
 }: {
   events: AttendanceEvent[];
   isAdmin: boolean;
+  eventId: string;
+  onEventIdChange: (id: string) => void;
   onNotice: (message: string) => void;
   onCheckedIn?: () => void;
 }) {
-  const [eventId, setEventId] = useState("");
+  const [manualPayload, setManualPayload] = useState("");
   const [scanning, setScanning] = useState(false);
   const [accessResult, setAccessResult] = useState<{
     eventId: string;
@@ -801,6 +870,29 @@ function CheckInView({
     };
   }, [selectedEventId, isAdmin]);
 
+  async function submitPayload(qrPayload: string) {
+    const response = await apiFetch("/api/checkin", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        eventId: selectedEventId,
+        method: "QR_SCAN",
+        qrPayload,
+      }),
+    });
+    const payload = (await response.json().catch(() => ({}))) as {
+      message?: string;
+      verificationRef?: string;
+      displayName?: string;
+    };
+    if (response.ok) onCheckedIn?.();
+    onNotice(
+      response.ok
+        ? `Check-in accepted${payload.displayName ? ` — ${payload.displayName}` : ""}${payload.verificationRef ? ` · ${payload.verificationRef}` : ""}.`
+        : payload.message ?? "Check-in was rejected.",
+    );
+  }
+
   async function startScanner() {
     if (!selectedEventId || !videoRef.current) {
       onNotice("Select an OPEN event before starting the camera.");
@@ -822,26 +914,7 @@ function CheckInView({
           controlsRef.current = null;
           setScanning(false);
           try {
-            const response = await apiFetch("/api/checkin", {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify({
-                eventId: selectedEventId,
-                method: "QR_SCAN",
-                qrPayload: result.getText(),
-              }),
-            });
-            const payload = (await response.json().catch(() => ({}))) as {
-              message?: string;
-              verificationRef?: string;
-              displayName?: string;
-            };
-            if (response.ok) onCheckedIn?.();
-            onNotice(
-              response.ok
-                ? `Check-in accepted${payload.displayName ? ` — ${payload.displayName}` : ""}${payload.verificationRef ? ` · ${payload.verificationRef}` : ""}.`
-                : payload.message ?? "Check-in was rejected.",
-            );
+            await submitPayload(result.getText());
           } catch {
             onNotice("Check-in request failed. Check your connection and try again.");
           }
@@ -884,7 +957,7 @@ function CheckInView({
           Event
           <select
             value={selectedEventId}
-            onChange={(event) => setEventId(event.target.value)}
+            onChange={(event) => onEventIdChange(event.target.value)}
             disabled={scanning || openEvents.length === 0}
             className="mt-2 w-full rounded-none border border-input px-3 py-2.5 text-sm disabled:opacity-60"
           >
@@ -957,7 +1030,107 @@ function CheckInView({
             </Button>
           )}
         </div>
+
+        <form
+          className="mt-6 border-t pt-5"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const payload = manualPayload.trim();
+            if (!payload || !selectedEventId || accessState !== "allowed") return;
+            void submitPayload(payload)
+              .then(() => setManualPayload(""))
+              .catch(() =>
+                onNotice("Check-in request failed. Check your connection and try again."),
+              );
+          }}
+        >
+          <Label htmlFor="manual-qr">No camera? Paste a QR payload</Label>
+          <div className="mt-2 flex gap-2">
+            <Input
+              id="manual-qr"
+              value={manualPayload}
+              onChange={(event) => setManualPayload(event.target.value)}
+              placeholder="Paste the scanned OnePass QR payload or verification URL…"
+              disabled={!selectedEventId || accessState !== "allowed"}
+            />
+            <Button
+              type="submit"
+              variant="secondary"
+              disabled={!manualPayload.trim() || !selectedEventId || accessState !== "allowed"}
+            >
+              Verify payload
+            </Button>
+          </div>
+          <p className="mt-2 text-xs text-muted-foreground">
+            Same verification path as the camera: OnePass organizer verification
+            decides validity server-side before anything is recorded.
+          </p>
+        </form>
       </section>
+    </>
+  );
+}
+
+function PassView({
+  userLabel,
+  memberNumber,
+  qrPayload,
+}: {
+  userLabel?: string;
+  memberNumber?: string;
+  qrPayload?: string;
+}) {
+  return (
+    <>
+      <PageHeader
+        eyebrow="AdminShell · My Pass"
+        title="Your OnePass digital pass"
+        description="This ticket carries your signed OnePass QR payload. Present it at any ICS event gate — designated operators scan it and OnePass verifies it live."
+      />
+      <EventTicket
+        title="ICS Member Digital ID"
+        holderName={userLabel ?? "Signed-in member"}
+        memberNumber={memberNumber}
+        meta="Navotas Polytechnic College"
+        qrValue={qrPayload}
+      />
+      {!qrPayload && (
+        <div className="mt-5 flex flex-wrap items-center gap-3 border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950" role="status">
+          <WarningCircle size={18} className="shrink-0" />
+          <span className="flex-1">
+            Your current sign-in did not include the <code>qr</code> scope, so no
+            scannable payload was issued. Sign in again and approve the QR scope
+            on the OnePass consent screen to enable this pass.
+          </span>
+          <Button asChild size="sm" variant="outline">
+            <a href="/api/auth/onepass/start?prompt=consent">Sign in again</a>
+          </Button>
+        </div>
+      )}
+      <div className="mt-6 grid gap-4 sm:grid-cols-3">
+        <Card className="p-4">
+          <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-muted-foreground">How gates read it</p>
+          <p className="mt-2 text-sm leading-6">
+            Operators scan with the Check-in station. OnePass returns a verdict
+            only (valid member or not) — your student details are never exposed
+            to the scanner.
+          </p>
+        </Card>
+        <Card className="p-4">
+          <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-muted-foreground">Privacy (RA 10173)</p>
+          <p className="mt-2 text-sm leading-6">
+            Public verification reveals no name, photo, or student ID. This pass
+            shows your own details only to you, on your own signed-in device.
+          </p>
+        </Card>
+        <Card className="p-4">
+          <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-muted-foreground">Revocation</p>
+          <p className="mt-2 text-sm leading-6">
+            If your OnePass access is revoked or your status changes, gates stop
+            accepting this pass immediately — verification is always live.
+          </p>
+        </Card>
+      </div>
     </>
   );
 }
