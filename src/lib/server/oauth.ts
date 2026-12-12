@@ -74,7 +74,20 @@ export function resolveRedirectUri(requestOrigin: string): string {
   if (LOCAL_HOSTS.has(host)) {
     return `${origin}/auth/callback`;
   }
-  return configured || `${origin}/auth/callback`;
+  if (configured) {
+    try {
+      // Trust the configured URI only when it belongs to this host. A
+      // common deployment mistake is copying the localhost value into
+      // the production env (e.g. Vercel) — deriving from the public
+      // origin instead keeps production sign-in working, and the start
+      // route's registration pre-check still fails fast if the derived
+      // URI is not registered in the OnePass Console.
+      if (new URL(configured).origin === origin) return configured;
+    } catch {
+      // fall through to derived
+    }
+  }
+  return `${origin}/auth/callback`;
 }
 
 /**
