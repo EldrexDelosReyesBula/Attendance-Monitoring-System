@@ -3,6 +3,7 @@
 import { BrowserMultiFormatReader } from "@zxing/browser";
 import {
   ArrowClockwise,
+  CalendarBlank,
   CheckCircle,
   CircleNotch,
   ClipboardText,
@@ -11,6 +12,7 @@ import {
   House,
   IdentificationCard,
   LinkSimple,
+  MagnifyingGlass,
   MapPin,
   Plus,
   QrCode,
@@ -796,6 +798,7 @@ export function AttendanceShell({
                   memberNumber={memberNumber}
                   qrPayload={qrPayload}
                   tickets={myTickets}
+                  onBrowseEvents={() => setView("events")}
                 />
               )}
               {activeView === "settings" && (
@@ -1101,7 +1104,10 @@ function InviteModal({
               <Skeleton className="h-9 w-full" />
             </div>
           ) : invites.length === 0 ? (
-            <p className="mt-2 text-sm text-muted-foreground">None yet.</p>
+            <p className="mt-2 flex items-center gap-2 text-sm text-muted-foreground">
+              <LinkSimple size={16} className="shrink-0" /> None yet — generate
+              the first invite above.
+            </p>
           ) : (
             <ul className="mt-2 divide-y border">
               {invites.map((invite) => (
@@ -1309,7 +1315,10 @@ function RegistrationModal({
             <Skeleton className="h-11 w-full" />
           </div>
         ) : rows.length === 0 ? (
-          <p className="mt-2 text-sm text-muted-foreground">No registrations yet.</p>
+          <p className="mt-2 flex items-center gap-2 text-sm text-muted-foreground">
+            <ClipboardText size={16} className="shrink-0" /> No registrations
+            yet.
+          </p>
         ) : (
           <ul className="mt-3 divide-y border">
             {rows.map((row) => (
@@ -1418,7 +1427,16 @@ function Overview({
 
         <h2 className="mb-3 mt-8 text-base font-bold">Open now</h2>
         {openEvents.length === 0 ? (
-          <EmptyState label="Nothing open yet. When an admin opens an event, it appears here — and in your OnePass notifications." />
+          <EmptyState
+            icon={<QrCode />}
+            title="Nothing open yet"
+            description="When an admin opens an event, it appears here — and in your OnePass notifications."
+            action={
+              <Button type="button" variant="outline" onClick={onViewEvents}>
+                View events
+              </Button>
+            }
+          />
         ) : (
           <div className="space-y-3">
             {openEvents.map((event) => (
@@ -1541,7 +1559,18 @@ function Overview({
             </div>
           ))}
           {events.length === 0 && (
-            <EmptyState label="No events found. Create the first event to begin." />
+            <EmptyState
+              icon={<ClipboardText />}
+              title="No events yet"
+              description="Create the first event to begin."
+              action={
+                canManage ? (
+                  <Button type="button" onClick={onCreate}>
+                    <Plus size={16} /> Create event
+                  </Button>
+                ) : undefined
+              }
+            />
           )}
         </div>
       </div>
@@ -1725,7 +1754,32 @@ function EventsView({
             </div>
           </article>
         ))}
-        {events.length === 0 && <EmptyState label="No matching events" />}
+        {events.length === 0 &&
+          (search ? (
+            <EmptyState
+              icon={<MagnifyingGlass />}
+              title="No matching events"
+              description={`Nothing matches “${search}”. Try a different search.`}
+              action={
+                <Button type="button" variant="outline" onClick={() => onSearch("")}>
+                  Clear search
+                </Button>
+              }
+            />
+          ) : (
+            <EmptyState
+              icon={<CalendarBlank />}
+              title="No events yet"
+              description="Events will appear here once an admin creates one."
+              action={
+                canManage ? (
+                  <Button type="button" onClick={onCreate}>
+                    <Plus size={16} /> Create event
+                  </Button>
+                ) : undefined
+              }
+            />
+          ))}
       </div>
     </>
   );
@@ -1841,7 +1895,10 @@ function OperatorsView({ events, isAdmin }: { events: AttendanceEvent[]; isAdmin
             <Skeleton className="h-14 w-full" />
           </div>
         ) : selectable.length === 0 ? (
-          <p className="p-6 text-sm text-muted-foreground">No active events to check.</p>
+          <p className="flex items-center gap-2 p-6 text-sm text-muted-foreground">
+            <UsersThree size={18} className="shrink-0" /> No active events to
+            check yet.
+          </p>
         ) : (
           <ul className="divide-y">
             {selectable.map((event) => {
@@ -2103,9 +2160,12 @@ function CheckInView({
         </label>
 
         {openEvents.length === 0 && (
-          <p className="mt-4 rounded-none border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950">
-            No event is OPEN right now. An administrator must open an event
-            before check-ins can run.
+          <p className="mt-4 flex items-start gap-2 rounded-none border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+            <WarningCircle size={18} className="mt-0.5 shrink-0" />
+            <span>
+              No event is OPEN right now. An administrator must open an event
+              before check-ins can run.
+            </span>
           </p>
         )}
 
@@ -2239,11 +2299,13 @@ function PassView({
   memberNumber,
   qrPayload,
   tickets,
+  onBrowseEvents,
 }: {
   userLabel?: string;
   memberNumber?: string;
   qrPayload?: string;
   tickets?: MyTicket[];
+  onBrowseEvents?: () => void;
 }) {
   const hasTickets = Boolean(tickets && tickets.length > 0);
   return (
@@ -2282,9 +2344,19 @@ function PassView({
             meta="Navotas Polytechnic College"
             qrValue={qrPayload}
           />
-          <div className="mt-5 border bg-muted/50 px-4 py-3 text-sm text-muted-foreground" role="status">
-            No event tickets yet. Register for an event from the Events tab —
-            its ticket will appear here.
+          <div className="mt-5">
+            <EmptyState
+              icon={<IdentificationCard />}
+              title="No event tickets yet"
+              description="Register for an event and its ticket will appear here — flip it at the gate to check in."
+              action={
+                onBrowseEvents ? (
+                  <Button type="button" onClick={onBrowseEvents}>
+                    Browse events
+                  </Button>
+                ) : undefined
+              }
+            />
           </div>
         </div>
       )}
@@ -2299,9 +2371,16 @@ function PassView({
           </Button>
         </div>
       )}
-      <p className="mt-4 text-sm text-muted-foreground">
-        Flip the ticket to show your QR at the gate. Verification is always live.
-      </p>
+      <div className="mx-auto mt-6 w-full max-w-3xl divide-y border bg-card">
+        <div className="flex items-center gap-3 px-4 py-3 text-sm">
+          <QrCode size={18} className="shrink-0 text-primary" />
+          Flip the ticket to show your QR at the gate.
+        </div>
+        <div className="flex items-center gap-3 px-4 py-3 text-sm">
+          <ShieldCheck size={18} className="shrink-0 text-primary" />
+          Verification is always live in OnePass.
+        </div>
+      </div>
     </>
   );
 }
@@ -2804,10 +2883,31 @@ function Status({ status }: { status: EventStatus }) {
   );
 }
 
-function EmptyState({ label }: { label: string }) {
+function EmptyState({
+  icon,
+  title,
+  description,
+  action,
+}: {
+  icon?: React.ReactNode;
+  title: string;
+  description?: string;
+  action?: React.ReactNode;
+}) {
   return (
-    <div className="rounded-none border border-dashed border-slate-300 p-8 text-center text-sm text-muted-foreground">
-      {label}
+    <div className="flex flex-col items-center rounded-none border border-dashed border-slate-300 bg-card px-6 py-10 text-center">
+      {icon && (
+        <div className="grid size-12 place-items-center border bg-accent text-primary [&_svg]:size-6">
+          {icon}
+        </div>
+      )}
+      <p className="mt-4 text-sm font-semibold">{title}</p>
+      {description && (
+        <p className="mt-1 max-w-sm text-sm leading-6 text-muted-foreground">
+          {description}
+        </p>
+      )}
+      {action && <div className="mt-5">{action}</div>}
     </div>
   );
 }
