@@ -231,6 +231,12 @@ export function AttendanceShell({
     reportShellHeight();
   }, [view, events.length, loading]);
 
+  // Keep the active mobile tab visible in the scrollable tab bar.
+  useEffect(() => {
+    const tab = document.querySelector<HTMLElement>(`[data-nav-tab="${view}"]`);
+    tab?.scrollIntoView({ block: "nearest", inline: "center", behavior: "smooth" });
+  }, [view]);
+
   const loadEvents = useCallback(async () => {
     setLoading(true);
     try {
@@ -475,11 +481,12 @@ export function AttendanceShell({
 
         <main className="min-w-0 flex-1 px-4 py-6 sm:px-8 sm:py-9">
           <div className="mx-auto max-w-6xl">
-            <div className="mb-6 flex snap-x gap-1 overflow-x-auto border bg-card p-1 [scrollbar-width:none] lg:hidden [&::-webkit-scrollbar]:hidden">
+            <div className="mb-6 flex snap-x gap-1 overflow-x-auto border bg-card p-1 [mask-image:linear-gradient(to_right,transparent,black_24px,black_calc(100%-24px),transparent)] [scrollbar-width:none] lg:hidden [&::-webkit-scrollbar]:hidden">
               {navItems.map(({ id, label, icon: Icon }) => (
                 <button
                   key={id}
                   type="button"
+                  data-nav-tab={id}
                   onClick={() => setView(id)}
                   className={`flex min-h-11 shrink-0 snap-start items-center gap-1.5 whitespace-nowrap px-3 text-xs font-semibold ${
                     view === id ? "bg-primary text-white" : "text-muted-foreground"

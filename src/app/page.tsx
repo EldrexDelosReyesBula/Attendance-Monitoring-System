@@ -315,8 +315,17 @@ function LandingPage({
         </div>
       )}
 
-      <section className="relative isolate">
-        <div className="absolute inset-0 -z-10 bg-[radial-gradient(circle_at_75%_20%,rgba(151,27,47,.35),transparent_36%),radial-gradient(circle_at_15%_80%,rgba(45,79,132,.22),transparent_34%)]" />
+      <section className="relative isolate overflow-hidden">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src="https://ebula.neocities.org/files/inventory/attendance1.webp"
+          alt=""
+          aria-hidden="true"
+          fetchPriority="high"
+          className="absolute inset-0 -z-20 h-full w-full object-cover opacity-70"
+        />
+        <div className="absolute inset-0 -z-10 bg-gradient-to-b from-neutral-950/80 via-neutral-950/45 to-neutral-950" />
+        <div className="absolute inset-0 -z-10 bg-[radial-gradient(circle_at_75%_20%,rgba(151,27,47,.28),transparent_36%),radial-gradient(circle_at_15%_80%,rgba(45,79,132,.18),transparent_34%)]" />
         <div className="mx-auto grid max-w-7xl items-center gap-16 px-6 py-24 lg:grid-cols-[1.05fr_.95fr] lg:px-10 lg:py-32">
           <div className="animate-rise self-center">
             <p className="mb-5 text-xs font-bold uppercase tracking-[0.28em] text-red-300">

@@ -69,7 +69,12 @@ export function EventTicket({
   const height = width / TICKET_ASPECT;
   const qrSize = Math.round(Math.min(Math.max(width * 0.3, 84), 150));
   const rotation = (flipped ? 180 : 0) + (dragAngle ?? 0);
-  const nameFontSize = Math.round(width * 0.082);
+  // Long names shrink instead of wrapping into a tall stack (mobile).
+  const nameLengthFactor = holderName.length > 26 ? 0.6 : holderName.length > 18 ? 0.76 : 1;
+  const nameFontSize = Math.max(
+    Math.round(width * 0.04),
+    Math.round(width * 0.082 * nameLengthFactor),
+  );
   const smallFontSize = Math.max(9, Math.round(width * 0.02));
 
   function applyTilt(clientX: number, clientY: number, rect: DOMRect) {
@@ -188,11 +193,11 @@ export function EventTicket({
                 aria-hidden="true"
               >
                 <span
-                  className="font-black uppercase text-neutral-100/90"
+                  className="whitespace-nowrap font-black uppercase text-neutral-100/90"
                   style={{
                     writingMode: "vertical-rl",
-                    fontSize: Math.max(14, width * 0.075),
-                    letterSpacing: "0.08em",
+                    fontSize: Math.max(12, width * 0.058),
+                    letterSpacing: "0.06em",
                   }}
                 >
                   {admitted ? "Verified" : "Pending"}
@@ -200,12 +205,12 @@ export function EventTicket({
               </div>
 
               <div
-                className="absolute inset-0 flex flex-col justify-between"
+                className="absolute inset-0 flex flex-col"
                 style={{ padding: `${width * 0.055}px ${width * 0.3}px ${width * 0.055}px ${width * 0.075}px` }}
               >
                 <div className="flex items-start justify-between gap-3">
                   <p
-                    className="uppercase tracking-[0.2em] text-neutral-300"
+                    className="max-w-[72%] truncate whitespace-nowrap uppercase tracking-[0.18em] text-neutral-300"
                     style={{ fontSize: smallFontSize }}
                   >
                     ICS · OnePass // {title}
@@ -218,7 +223,7 @@ export function EventTicket({
                     style={{ width: Math.max(26, width * 0.055), height: Math.max(26, width * 0.055) }}
                   />
                 </div>
-                <div>
+                <div className="mt-auto">
                   <p
                     className="font-black uppercase leading-[0.98] tracking-tight text-neutral-50"
                     style={{ fontSize: nameFontSize, textShadow: "0 2px 14px rgba(0,0,0,0.55)" }}
@@ -239,13 +244,13 @@ export function EventTicket({
 
           {/* BACK — centered QR presentation (same box) */}
           <div
-            className="holo-ticket absolute inset-0 flex items-center justify-center gap-5 overflow-hidden border border-white/15 text-neutral-50 [backface-visibility:hidden] sm:gap-8"
+            className="holo-ticket absolute inset-0 flex flex-col items-center justify-center gap-3 overflow-hidden border border-white/15 p-4 text-center text-neutral-50 [backface-visibility:hidden] sm:flex-row sm:gap-8 sm:p-0 sm:text-left"
             style={{ transform: "rotateY(180deg)" }}
             aria-hidden={!flipped}
           >
             <div className="min-w-0">
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={ICS_LOGO_URL} alt="" className="mb-3 size-9 border border-white/25 object-cover" />
+              <img src={ICS_LOGO_URL} alt="" className="mx-auto mb-3 size-9 border border-white/25 object-cover sm:mx-0" />
               <p className="text-[10px] font-bold uppercase tracking-[0.25em] text-red-300">
                 ICS · OnePass Pass
               </p>
