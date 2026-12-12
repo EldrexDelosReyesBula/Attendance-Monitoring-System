@@ -51,6 +51,7 @@ async function SessionAwareHome({
     auth_error?: string | string[];
     expected_redirect_uri?: string | string[];
     registered_redirect_uris?: string | string[];
+    view?: string | string[];
   }>;
 }) {
   const params = await searchParams;
@@ -84,6 +85,25 @@ async function SessionAwareHome({
         }
         qrPayload={
           typeof claims.qr_payload === "string" ? claims.qr_payload : undefined
+        }
+        initialView={
+          (["overview", "events", "operators", "check-in", "pass", "settings"] as const).includes(
+            (Array.isArray(params.view) ? params.view[0] : params.view) as
+              | "overview"
+              | "events"
+              | "operators"
+              | "check-in"
+              | "pass"
+              | "settings",
+          )
+            ? ((Array.isArray(params.view) ? params.view[0] : params.view) as
+                | "overview"
+                | "events"
+                | "operators"
+                | "check-in"
+                | "pass"
+                | "settings")
+            : undefined
         }
       />
     );

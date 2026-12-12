@@ -1,10 +1,15 @@
+import { createHash } from "node:crypto";
+
 import { NextRequest, NextResponse } from "next/server";
+
+import type { DocumentReference } from "firebase-admin/firestore";
 
 import { dispatchAttendanceNotification } from "@/lib/server/attendance-notifications";
 import { getFirebaseAdmin } from "@/lib/server/firebase-admin";
 import {
   badRequest,
   bearerToken,
+  conflict,
   errorResponse,
   notFound,
   readJson,
@@ -73,7 +78,16 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   try {
     const claims = await requireAdmin(bearerToken(request));
-    const body = await readJson<Partial<AttendanceEvent>>(request);
+    const body = await readJson<
+      Partial<AttendanceEvent> & { idempotencyKey?: unknown }
+    >(request);
+    // Client-generated per-attempt key: double-clicks / retries with the
+    // same key create exactly one event (deterministic document id).
+    const idempotencyKey =
+      typeof body.idempotencyKey === "string" &&
+      /^[A-Za-z0-9_-]{8,128}$/.test(body.idempotencyKey)
+        ? body.idempotencyKey
+        : null;
 
     const title = cleanString(body.title, 200);
     const venue = cleanString(body.venue, 300);
@@ -102,7 +116,31 @@ export async function POST(request: NextRequest) {
       createdByAdminId: String(claims.sub),
       createdAt: new Date().toISOString(),
     };
-    const reference = await firestore.collection("events").add(event);
+
+    let reference: DocumentReference;
+    let created = true;
+    if (idempotencyKey) {
+      const deterministicId = `evt_${createHash("sha256")
+        .update(`${claims.sub}:${idempotencyKey}`)
+        .digest("hex")
+        .slice(0, 24)}`;
+      reference = firestore.collection("events").doc(deterministicId);
+      created = await firestore.runTransaction(async (transaction) => {
+        const existing = await transaction.get(reference);
+        if (existing.exists) return false;
+        transaction.set(reference, event);
+        return true;
+      });
+      if (!created) {
+        const existing = await reference.get();
+        return NextResponse.json(
+          { id: reference.id, present: 0, deduplicated: true, ...existing.data() },
+          { status: 200 },
+        );
+      }
+    } else {
+      reference = await firestore.collection("events").add(event);
+    }
 
     // Notifications never fail the operation that triggered them.
     await dispatchAttendanceNotification({
@@ -138,14 +176,58 @@ export async function PATCH(request: NextRequest) {
     await reference.update({ status, updatedAt: new Date().toISOString() });
 
     if (status === "OPEN" && current.get("status") !== "OPEN") {
+      // Broadcast to every connected member (notification.send consent +
+      // declared `attendance` category enforced by OnePass). The action
+      // deep-links to the member's full-page pass (?view=pass). The
+      // minute-precision dispatch id dedupes PATCH retries within the
+      // same minute while still allowing a later re-open to re-announce.
       await dispatchAttendanceNotification({
-        dispatchId: `event-opened-${id}`,
-        title: "Attendance event is open",
-        body: `${String(current.get("title") ?? "An attendance event")} is now accepting check-ins.`,
-        actionUrl: "/",
+        dispatchId: `event-opened-${id}-${new Date().toISOString().slice(0, 16)}`,
+        audience: "all_members",
+        title: "An event is now open",
+        body: `${String(current.get("title") ?? "An attendance event")} at ${String(current.get("venue") ?? "TBA")} is accepting check-ins. Show your pass at the gate.`,
+        actionUrl: "/?view=pass",
+        actionLabel: "Show my pass",
       });
     }
     return NextResponse.json({ id, status });
+  } catch (error) {
+    return errorResponse(error);
+  }
+}
+
+/** Delete an event and its attendance records (admin only, explicit UI confirm). */
+export async function DELETE(request: NextRequest) {
+  try {
+    await requireAdmin(bearerToken(request));
+    const id = cleanString(request.nextUrl.searchParams.get("id"), 256);
+    if (!id) throw badRequest("invalid_request", "id query parameter is required");
+
+    const { firestore } = getFirebaseAdmin();
+    const reference = firestore.collection("events").doc(id);
+    const current = await reference.get();
+    if (!current.exists) throw notFound("Event not found");
+    if (current.get("status") === "OPEN") {
+      throw conflict(
+        "event_open",
+        "Close the event (set PAUSED or CLOSED) before deleting it.",
+      );
+    }
+
+    const attendance = await reference.collection("attendance").get();
+    for (let i = 0; i < attendance.docs.length; i += 400) {
+      const batch = firestore.batch();
+      attendance.docs.slice(i, i + 400).forEach((doc) => batch.delete(doc.ref));
+      batch.delete(reference);
+      await batch.commit();
+    }
+    if (attendance.empty) await reference.delete();
+
+    return NextResponse.json({
+      ok: true,
+      id,
+      deletedAttendance: attendance.size,
+    });
   } catch (error) {
     return errorResponse(error);
   }

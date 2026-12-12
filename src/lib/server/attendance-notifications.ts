@@ -15,6 +15,9 @@ type NotificationInput = {
   body: string;
   category?: string;
   actionUrl?: string;
+  actionLabel?: string;
+  /** OnePass audience: "admins" (default, ops notices) or "all_members". */
+  audience?: string;
 };
 
 type DispatchResult = "sent" | "already_sent" | "in_progress" | "not_configured" | "failed";
@@ -119,13 +122,13 @@ export async function dispatchAttendanceNotification(
         method: "POST",
         headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" },
         body: JSON.stringify({
-          target_audience: "admins",
+          target_audience: input.audience ?? "admins",
           title: input.title,
           body: input.body,
           category: input.category ?? NOTIFICATION_CATEGORY,
           priority: "normal",
           action_url: absoluteActionUrl(input.actionUrl),
-          action_label: "Open attendance",
+          action_label: input.actionLabel ?? "Open attendance",
           source_app: process.env.ONEPASS_NOTIFICATION_SOURCE_APP ?? "ICS Attendance",
         }),
         cache: "no-store",

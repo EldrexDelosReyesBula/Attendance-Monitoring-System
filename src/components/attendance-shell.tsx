@@ -4,6 +4,7 @@ import { BrowserMultiFormatReader } from "@zxing/browser";
 import {
   ArrowClockwise,
   CheckCircle,
+  CircleNotch,
   ClipboardText,
   Gear,
   House,
@@ -12,6 +13,7 @@ import {
   Plus,
   QrCode,
   ShieldCheck,
+  Trash,
   UsersThree,
   WarningCircle,
   X,
@@ -25,6 +27,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
   initAdminShellBridge,
   reportShellHeight,
@@ -122,6 +125,11 @@ async function apiFetch(input: RequestInfo | string, init?: RequestInit): Promis
   return fetch(input, init);
 }
 
+/** Inline loading indicator for buttons/actions (paired with text). */
+function Spinner({ size = 16 }: { size?: number }) {
+  return <CircleNotch size={size} className="animate-spin shrink-0" aria-hidden="true" />;
+}
+
 export function AttendanceShell({
   isAdmin,
   userLabel,
@@ -129,6 +137,7 @@ export function AttendanceShell({
   roleLabel,
   memberNumber,
   qrPayload,
+  initialView,
 }: {
   isAdmin: boolean;
   userLabel?: string;
@@ -136,8 +145,9 @@ export function AttendanceShell({
   roleLabel?: string;
   memberNumber?: string;
   qrPayload?: string;
+  initialView?: View;
 }) {
-  const [view, setView] = useState<View>("overview");
+  const [view, setView] = useState<View>(initialView ?? "overview");
   const [events, setEvents] = useState<AttendanceEvent[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
@@ -145,6 +155,26 @@ export function AttendanceShell({
   const [showCreate, setShowCreate] = useState(false);
   const [checkInEventId, setCheckInEventId] = useState("");
   const [bridgeUser, setBridgeUser] = useState<AdminShellUser | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [pendingStatusId, setPendingStatusId] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<AttendanceEvent | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const creationKeyRef = useRef<string>("");
+
+  // Auto-dismiss notices so stale success banners don't linger.
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(""), 6000);
+    return () => clearTimeout(timer);
+  }, [notice]);
+
+  const openCreate = useCallback(() => {
+    creationKeyRef.current =
+      typeof crypto !== "undefined" && "randomUUID" in crypto
+        ? crypto.randomUUID()
+        : `key-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    setShowCreate(true);
+  }, []);
 
   // AdminShell iframe bridge: handshake + height reporting when embedded
   // in the OnePass Admin Console canvas; no-op in a normal browser tab.
@@ -184,17 +214,25 @@ export function AttendanceShell({
 
   async function createEvent(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (creating) return;
     const form = new FormData(event.currentTarget);
     const title = String(form.get("title") ?? "").trim();
     const venue = String(form.get("venue") ?? "").trim();
+    setCreating(true);
     try {
       const response = await apiFetch("/api/admin/events", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ title, venue, enabledModes: ["QR_SCAN"] }),
+        body: JSON.stringify({
+          title,
+          venue,
+          enabledModes: ["QR_SCAN"],
+          idempotencyKey: creationKeyRef.current || undefined,
+        }),
       });
       const payload = (await response.json().catch(() => ({}))) as Record<string, unknown> & {
         message?: string;
+        deduplicated?: boolean;
       };
       if (!response.ok) {
         setNotice(
@@ -203,15 +241,25 @@ export function AttendanceShell({
         );
         return;
       }
-      setEvents((current) => [normalizeEvent(payload), ...current]);
+      const createdEvent = normalizeEvent(payload);
+      setEvents((current) =>
+        current.some((item) => item.id === createdEvent.id)
+          ? current
+          : [createdEvent, ...current],
+      );
+      creationKeyRef.current = "";
       setShowCreate(false);
       setNotice(`${title} was created.`);
     } catch {
       setNotice("The event could not be created. Check your connection and try again.");
+    } finally {
+      setCreating(false);
     }
   }
 
   async function updateEventStatus(id: string, status: EventStatus) {
+    if (pendingStatusId) return;
+    setPendingStatusId(id);
     try {
       const response = await apiFetch("/api/admin/events", {
         method: "PATCH",
@@ -226,9 +274,38 @@ export function AttendanceShell({
       setEvents((current) =>
         current.map((item) => (item.id === id ? { ...item, status } : item)),
       );
-      setNotice(`Event status updated to ${status.toLowerCase()}.`);
+      setNotice(
+        status === "OPEN"
+          ? "Event opened — members have been notified."
+          : `Event status updated to ${status.toLowerCase()}.`,
+      );
     } catch {
       setNotice("The event status could not be updated. Check your connection and try again.");
+    } finally {
+      setPendingStatusId(null);
+    }
+  }
+
+  async function deleteEvent(eventToDelete: AttendanceEvent) {
+    if (deleting) return;
+    setDeleting(true);
+    try {
+      const response = await apiFetch(
+        `/api/admin/events?id=${encodeURIComponent(eventToDelete.id)}`,
+        { method: "DELETE" },
+      );
+      const payload = (await response.json().catch(() => ({}))) as { message?: string };
+      if (!response.ok) {
+        setNotice(payload.message ?? "The event could not be deleted.");
+        return;
+      }
+      setEvents((current) => current.filter((item) => item.id !== eventToDelete.id));
+      setPendingDelete(null);
+      setNotice(`Deleted “${eventToDelete.title}”.`);
+    } catch {
+      setNotice("The event could not be deleted. Check your connection and try again.");
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -376,12 +453,11 @@ export function AttendanceShell({
               </div>
             )}
 
-            {loading && (
-              <div
-                className="mb-6 rounded-none border bg-card px-4 py-3 text-sm text-muted-foreground"
-                role="status"
-              >
-                Loading events from Firebase…
+            {loading && events.length === 0 && (
+              <div className="mb-8 space-y-3" role="status" aria-label="Loading events">
+                <Skeleton className="h-28 w-full" />
+                <Skeleton className="h-28 w-full" />
+                <Skeleton className="h-28 w-full" />
               </div>
             )}
 
@@ -390,7 +466,7 @@ export function AttendanceShell({
                 <Overview
                   events={events}
                   canManage={isAdmin}
-                  onCreate={() => setShowCreate(true)}
+                  onCreate={openCreate}
                   onViewEvents={() => setView("events")}
                 />
               )}
@@ -400,12 +476,14 @@ export function AttendanceShell({
                   search={search}
                   onSearch={setSearch}
                   canManage={isAdmin}
-                  onCreate={() => setShowCreate(true)}
+                  onCreate={openCreate}
                   onStatusChange={updateEventStatus}
                   onUseForCheckin={(id) => {
                     setCheckInEventId(id);
                     setView("check-in");
                   }}
+                  onDeleteRequest={setPendingDelete}
+                  pendingStatusId={pendingStatusId}
                 />
               )}
               {view === "operators" && <OperatorsView events={events} isAdmin={isAdmin} />}
@@ -436,13 +514,35 @@ export function AttendanceShell({
           >
             <Field label="Event title" name="title" placeholder="e.g. Monthly regular meeting" required />
             <Field label="Venue" name="venue" placeholder="e.g. NPC Multipurpose Hall" required />
-            <div className="flex justify-end gap-3">
-              <Button type="button" variant="outline" onClick={() => setShowCreate(false)}>
+            <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+              <Button type="button" variant="outline" disabled={creating} className="w-full sm:w-auto" onClick={() => setShowCreate(false)}>
                 Cancel
               </Button>
-              <Button type="submit">Create event</Button>
+              <Button type="submit" disabled={creating} className="w-full sm:w-auto">
+                {creating ? <Spinner /> : null}
+                {creating ? "Creating…" : "Create event"}
+              </Button>
             </div>
           </form>
+        </Modal>
+      )}
+
+      {pendingDelete && (
+        <Modal title="Delete event" onClose={() => !deleting && setPendingDelete(null)}>
+          <p className="text-sm leading-6 text-muted-foreground">
+            Delete <strong className="text-foreground">“{pendingDelete.title}”</strong> and its
+            {pendingDelete.present > 0 ? ` ${pendingDelete.present} attendance record(s)` : " attendance records"}?
+            This cannot be undone.
+          </p>
+          <div className="mt-5 flex justify-end gap-3">
+            <Button type="button" variant="outline" disabled={deleting} onClick={() => setPendingDelete(null)}>
+              Keep event
+            </Button>
+            <Button type="button" variant="destructive" disabled={deleting} onClick={() => void deleteEvent(pendingDelete)}>
+              {deleting ? <Spinner /> : null}
+              {deleting ? "Deleting…" : "Delete event"}
+            </Button>
+          </div>
         </Modal>
       )}
     </div>
@@ -479,7 +579,7 @@ function Overview({
           ) : undefined
         }
       />
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
         <Metric
           label="Active events"
           value={String(events.filter((event) => event.status === "OPEN").length)}
@@ -544,6 +644,8 @@ function EventsView({
   onCreate,
   onStatusChange,
   onUseForCheckin,
+  onDeleteRequest,
+  pendingStatusId,
 }: {
   events: AttendanceEvent[];
   search: string;
@@ -552,6 +654,8 @@ function EventsView({
   onCreate: () => void;
   onStatusChange: (id: string, status: EventStatus) => void;
   onUseForCheckin: (id: string) => void;
+  onDeleteRequest: (event: AttendanceEvent) => void;
+  pendingStatusId: string | null;
 }) {
   return (
     <>
@@ -609,17 +713,18 @@ function EventsView({
                   ))}
                 </div>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {event.status === "OPEN" && (
                   <Button type="button" size="sm" onClick={() => onUseForCheckin(event.id)}>
                     <QrCode size={15} /> Check in here
                   </Button>
                 )}
+                {pendingStatusId === event.id && <Spinner />}
                 <select
                   value={event.status}
-                  disabled={!canManage}
+                  disabled={!canManage || pendingStatusId === event.id}
                   onChange={(item) => void onStatusChange(event.id, item.target.value as EventStatus)}
-                  className="rounded-none border bg-card px-3 py-2 text-xs font-semibold disabled:opacity-60"
+                  className="h-9 rounded-none border bg-card px-3 text-xs font-semibold disabled:opacity-60"
                   aria-label={`Change status for ${event.title}`}
                 >
                   <option>DRAFT</option>
@@ -628,6 +733,18 @@ function EventsView({
                   <option>PAUSED</option>
                   <option>CLOSED</option>
                 </select>
+                {canManage && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                    aria-label={`Delete ${event.title}`}
+                    onClick={() => onDeleteRequest(event)}
+                  >
+                    <Trash size={17} />
+                  </Button>
+                )}
               </div>
             </div>
           </article>
@@ -709,6 +826,7 @@ function OperatorsView({ events, isAdmin }: { events: AttendanceEvent[]; isAdmin
           disabled={!selectedEventId || checking}
           className="mt-4"
         >
+          {checking ? <Spinner /> : null}
           {checking ? "Checking OnePass…" : "Check my OnePass access"}
         </Button>
 
@@ -856,7 +974,18 @@ function CheckInView({
     };
   }, [selectedEventId, isAdmin]);
 
+  const [submitting, setSubmitting] = useState(false);
+
   async function submitPayload(qrPayload: string) {
+    setSubmitting(true);
+    try {
+      return await submitPayloadInner(qrPayload);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function submitPayloadInner(qrPayload: string) {
     const response = await apiFetch("/api/checkin", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -1042,9 +1171,10 @@ function CheckInView({
             <Button
               type="submit"
               variant="secondary"
-              disabled={!manualPayload.trim() || !selectedEventId || accessState !== "allowed"}
+              disabled={!manualPayload.trim() || !selectedEventId || accessState !== "allowed" || submitting}
             >
-              Verify payload
+              {submitting ? <Spinner /> : null}
+              {submitting ? "Verifying…" : "Verify payload"}
             </Button>
           </div>
 
@@ -1070,13 +1200,15 @@ function PassView({
         title="Your OnePass digital pass"
         description="Present at the gate. Operators scan, OnePass verifies."
       />
-      <EventTicket
-        title="ICS Member Digital ID"
-        holderName={userLabel ?? "Signed-in member"}
-        memberNumber={memberNumber}
-        meta="Navotas Polytechnic College"
-        qrValue={qrPayload}
-      />
+      <div className="mx-auto w-full max-w-3xl">
+        <EventTicket
+          title="ICS Member Digital ID"
+          holderName={userLabel ?? "Signed-in member"}
+          memberNumber={memberNumber}
+          meta="Navotas Polytechnic College"
+          qrValue={qrPayload}
+        />
+      </div>
       {!qrPayload && (
         <div className="mt-5 flex flex-wrap items-center gap-3 border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950" role="status">
           <WarningCircle size={18} className="shrink-0" />
@@ -1328,9 +1460,9 @@ function SettingsView({ onNotice, isAdmin }: { onNotice: (message: string) => vo
           type="button"
           onClick={() => void syncIntegration()}
           disabled={syncing}
-          className="mt-4"
+          className="mt-4 w-full sm:w-auto"
         >
-          <ArrowClockwise size={17} />
+          {syncing ? <Spinner /> : <ArrowClockwise size={17} />}
           {syncing ? "Syncing…" : "Sync with OnePass"}
         </Button>
         {steps.length > 0 && (
@@ -1375,6 +1507,7 @@ function SettingsView({ onNotice, isAdmin }: { onNotice: (message: string) => vo
             required
           />
           <Button disabled={sending} type="submit">
+            {sending ? <Spinner /> : null}
             {sending ? "Sending…" : "Send notification"}
           </Button>
         </form>
@@ -1413,7 +1546,7 @@ function PageHeader({
     <div className="mb-8 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
       <div>
         <p className="text-xs font-bold uppercase tracking-[0.18em] text-primary">{eyebrow}</p>
-        <h1 className="mt-2 text-3xl font-bold tracking-tight">{title}</h1>
+        <h1 className="mt-2 text-2xl font-bold tracking-tight sm:text-3xl">{title}</h1>
         <p className="mt-2 max-w-2xl text-sm leading-6 text-muted-foreground">{description}</p>
       </div>
       {action}
