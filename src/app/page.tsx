@@ -145,12 +145,10 @@ function LandingPage({
     ? (AUTH_ERROR_MESSAGES[authError] ??
       `OnePass sign-in failed (${authError}). Please try again.`)
     : undefined;
+  void registeredRedirectUris;
   const redirectHint =
     authError === "redirect_uri_mismatch" && expectedRedirectUri
-      ? ` This environment tried to use ${expectedRedirectUri} — register that exact URI in the OnePass Developer Console for this app (staged sensitive changes need admin approval), or use the production site.` +
-        (registeredRedirectUris
-          ? ` Currently registered: ${registeredRedirectUris}.`
-          : "")
+      ? ` Tried: ${expectedRedirectUri}. Register it in the OnePass Console, or use production.`
       : "";
   const errorMessage = baseMessage ? baseMessage + redirectHint : undefined;
   const isUnavailable = authError === "onepass_unavailable";
@@ -237,9 +235,8 @@ function LandingPage({
             <h1 className="max-w-3xl text-5xl font-bold leading-[1.05] tracking-tight sm:text-6xl">
               Attendance operations, built for trusted campus events.
             </h1>
-            <p className="mt-7 max-w-2xl text-lg leading-8 text-neutral-300">
-              Create events, assign verified operators, scan OnePass IDs, and keep
-              every check-in tied to a real event record.
+            <p className="mt-7 max-w-xl text-lg leading-8 text-neutral-300">
+              OnePass sign-in. Verified operators. QR check-in, recorded instantly.
             </p>
             <div className="mt-9 flex flex-wrap gap-3">
               <OnePassButton />
@@ -252,11 +249,6 @@ function LandingPage({
                 <a href="https://onepass-gdbe.onrender.com/docs">Read OnePass docs</a>
               </Button>
             </div>
-            <p className="mt-4 text-xs leading-5 text-neutral-400">
-              Administrators, designated tool operators, and members all sign in
-              with the same OnePass account — your role here is decided by
-              OnePass, never by this page.
-            </p>
             <div className="mt-9 flex flex-wrap gap-5 text-sm text-neutral-300">
               <span className="inline-flex items-center gap-2">
                 <CheckCircle className="text-emerald-400" weight="fill" /> Server-authorized access
@@ -284,25 +276,9 @@ function LandingPage({
               meta="Main Hall · QR check-in"
               qrValue="https://ics-attendance.vercel.app"
             />
-            <p className="mt-3 text-xs leading-5 text-neutral-400">
-              Live-generated QR. After OnePass sign-in, this ticket carries{" "}
-              <em>your own</em> signed OnePass QR payload — operators scan it at
-              the gate and OnePass verifies it. No account data is exposed by
-              scanning.
+            <p className="mt-3 text-xs text-neutral-400">
+              After sign-in, this ticket carries your own OnePass QR.
             </p>
-            <div className="mt-5 flex flex-wrap gap-2">
-              {["OnePass SSO + PKCE", "Tool Operator checks", "CardShell analytics", "RA 10173"] .map(
-                (chip) => (
-                  <Badge
-                    key={chip}
-                    variant="outline"
-                    className="border-white/20 text-neutral-200"
-                  >
-                    {chip}
-                  </Badge>
-                ),
-              )}
-            </div>
           </div>
         </div>
       </section>
@@ -318,17 +294,17 @@ function LandingPage({
               {
                 step: "01",
                 title: "Sign in with OnePass",
-                text: "Members, operators, and administrators authenticate through OnePass OIDC. This app never sees a OnePass password; roles come from verified claims.",
+                text: "One secure sign-in for members, operators, and admins.",
               },
               {
                 step: "02",
                 title: "Admin opens an event",
-                text: "An ICS administrator creates the event and opens QR check-in. Designated tool operators are scoped to exactly that event — nothing more.",
+                text: "Operators are scoped to that event only.",
               },
               {
                 step: "03",
                 title: "Scan. Verified. Recorded.",
-                text: "The operator scans the member’s signed OnePass QR. OnePass organizer verification decides validity; attendance is written once, duplicates rejected.",
+                text: "OnePass verifies the QR live. Duplicates are rejected.",
               },
             ].map((item) => (
               <div key={item.step} className="group bg-neutral-950 p-6 transition-colors hover:bg-neutral-900">
@@ -343,9 +319,9 @@ function LandingPage({
 
       <section className="border-t border-white/10 bg-white/[.03]">
         <div className="mx-auto grid max-w-7xl gap-5 px-6 py-16 md:grid-cols-3 lg:px-10">
-          <Feature icon={<QrCode size={24} />} title="Fast QR check-in" text="Use a phone camera to verify OnePass credentials at the gate without exposing student profile data." />
-          <Feature icon={<UsersThree size={24} />} title="Scoped operators" text="Give event helpers only the permissions and event access they need." />
-          <Feature icon={<ShieldCheck size={24} />} title="OnePass governance" text="Administrator access, OAuth consent, and verification decisions stay enforced by OnePass." />
+          <Feature icon={<QrCode size={24} />} title="Fast QR check-in" text="Phone camera in, verified attendance out." />
+          <Feature icon={<UsersThree size={24} />} title="Scoped operators" text="Event helpers get event-only access." />
+          <Feature icon={<ShieldCheck size={24} />} title="OnePass governance" text="Roles and consent enforced by OnePass." />
         </div>
       </section>
       <footer className="border-t border-white/10 px-6 py-8 text-center text-sm text-neutral-400">

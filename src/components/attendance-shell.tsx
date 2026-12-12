@@ -318,7 +318,7 @@ export function AttendanceShell({
             </p>
             <p className="mt-2 font-semibold">ICS Attendance</p>
             <p className="mt-1 text-xs leading-5 text-muted-foreground">
-              Database-backed event operations.
+              
             </p>
           </div>
           <nav aria-label="Attendance navigation" className="space-y-1">
@@ -466,7 +466,7 @@ function Overview({
       <PageHeader
         eyebrow="AdminShell · Overview"
         title="Attendance command center"
-        description="Manage persisted event check-in without giving operators AdminShell access."
+        description="Events at a glance."
         action={
           canManage ? (
             <button
@@ -501,9 +501,6 @@ function Overview({
         <div className="flex items-center justify-between">
           <div>
             <h2 className="font-bold">Events</h2>
-            <p className="mt-1 text-sm text-muted-foreground">
-              Live records loaded from the attendance database.
-            </p>
           </div>
           <button
             type="button"
@@ -561,7 +558,7 @@ function EventsView({
       <PageHeader
         eyebrow="AdminShell · Events"
         title="Events"
-        description="Create events and control their persisted lifecycle."
+        description="Create and manage events."
         action={
           canManage ? (
             <button
@@ -680,23 +677,12 @@ function OperatorsView({ events, isAdmin }: { events: AttendanceEvent[]; isAdmin
       <PageHeader
         eyebrow="AdminShell · Operators"
         title="Designated operators"
-        description="Operator assignments remain governed by OnePass and never grant AdminShell access. This page checks YOUR effective permissions for an event, live from OnePass."
+        description="Your live OnePass operator permissions, per event."
       />
-      <div className="rounded-none border border-blue-200 bg-blue-50 p-4 text-sm leading-6 text-blue-950">
-        {isAdmin ? (
-          <>
-            Assign members and permissions in the OnePass Tool Operators console
-            (declare <code>scan</code> / <code>manage_checkins</code> in the tool manifest of this app
-            tool manifest first). Checking here verifies the token you are signed
-            in with right now — sign in as the operator to verify their access.
-          </>
-        ) : (
-          <>
-            You are signed in as a member. If an ICS administrator assigned you as
-            an operator for an event, your permissions appear here after you pick
-            the event and run the check.
-          </>
-        )}
+      <div className="rounded-none border border-blue-200 bg-blue-50 p-4 text-sm text-blue-950">
+        {isAdmin
+          ? "Assign operators in OnePass → Tool Operators. This checks the account you are signed in with."
+          : "Pick an event to see your operator permissions."}
       </div>
       <section className="mt-6 rounded-none border bg-card p-6">
         <label className="block text-sm font-semibold">
@@ -950,7 +936,7 @@ function CheckInView({
       <PageHeader
         eyebrow="AdminShell · Check-in"
         title="Check-in station"
-        description="Scan a OnePass QR code with the phone camera. OnePass verifies the payload before attendance is recorded."
+        description="Scan a member QR to record attendance."
       />
       <section className="rounded-none border bg-card p-6">
         <label className="block text-sm font-semibold">
@@ -1061,10 +1047,7 @@ function CheckInView({
               Verify payload
             </Button>
           </div>
-          <p className="mt-2 text-xs text-muted-foreground">
-            Same verification path as the camera: OnePass organizer verification
-            decides validity server-side before anything is recorded.
-          </p>
+
         </form>
       </section>
     </>
@@ -1085,7 +1068,7 @@ function PassView({
       <PageHeader
         eyebrow="AdminShell · My Pass"
         title="Your OnePass digital pass"
-        description="This ticket carries your signed OnePass QR payload. Present it at any ICS event gate — designated operators scan it and OnePass verifies it live."
+        description="Present at the gate. Operators scan, OnePass verifies."
       />
       <EventTicket
         title="ICS Member Digital ID"
@@ -1098,39 +1081,16 @@ function PassView({
         <div className="mt-5 flex flex-wrap items-center gap-3 border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950" role="status">
           <WarningCircle size={18} className="shrink-0" />
           <span className="flex-1">
-            Your current sign-in did not include the <code>qr</code> scope, so no
-            scannable payload was issued. Sign in again and approve the QR scope
-            on the OnePass consent screen to enable this pass.
+            QR scope wasn’t included in this sign-in. Sign in again to enable your pass.
           </span>
           <Button asChild size="sm" variant="outline">
             <a href="/api/auth/onepass/start?prompt=consent">Sign in again</a>
           </Button>
         </div>
       )}
-      <div className="mt-6 grid gap-4 sm:grid-cols-3">
-        <Card className="p-4">
-          <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-muted-foreground">How gates read it</p>
-          <p className="mt-2 text-sm leading-6">
-            Operators scan with the Check-in station. OnePass returns a verdict
-            only (valid member or not) — your student details are never exposed
-            to the scanner.
-          </p>
-        </Card>
-        <Card className="p-4">
-          <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-muted-foreground">Privacy (RA 10173)</p>
-          <p className="mt-2 text-sm leading-6">
-            Public verification reveals no name, photo, or student ID. This pass
-            shows your own details only to you, on your own signed-in device.
-          </p>
-        </Card>
-        <Card className="p-4">
-          <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-muted-foreground">Revocation</p>
-          <p className="mt-2 text-sm leading-6">
-            If your OnePass access is revoked or your status changes, gates stop
-            accepting this pass immediately — verification is always live.
-          </p>
-        </Card>
-      </div>
+      <p className="mt-4 text-sm text-muted-foreground">
+        Flip the ticket to show your QR at the gate. Verification is always live.
+      </p>
     </>
   );
 }
@@ -1280,10 +1240,10 @@ function SettingsView({ onNotice, isAdmin }: { onNotice: (message: string) => vo
         <PageHeader
           eyebrow="AdminShell · Settings"
           title="Workspace settings"
-          description="Server integrations are checked at runtime. Notifications are sent through OnePass and inherit its consent and scope rules."
+          description="Integrations at a glance."
         />
         <div className="rounded-none border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-950">
-          Administrator access is required for workspace settings and notification sending.
+          Administrator access required.
         </div>
       </>
     );
@@ -1300,7 +1260,7 @@ function SettingsView({ onNotice, isAdmin }: { onNotice: (message: string) => vo
       <PageHeader
         eyebrow="AdminShell · Settings"
         title="Workspace settings"
-        description="Server integrations are checked at runtime. Notifications are sent through OnePass and inherit its consent and scope rules."
+        description="Integrations at a glance."
       />
 
       <div className="space-y-4">
@@ -1309,8 +1269,8 @@ function SettingsView({ onNotice, isAdmin }: { onNotice: (message: string) => vo
           title="OnePass OAuth"
           description={
             probe
-              ? `App resolved in OnePass (${probe.appMode ?? "mode unknown"} · ${probe.appStatus ?? "status unknown"}). Sign-in requests: ${probe.signInScopes.join(" ") || "—"}.`
-              : "Authorization code with PKCE and server-side token validation."
+              ? `Connected (${probe.appMode ?? "identity"}). Scopes: ${probe.signInScopes.join(" ") || "—"}.`
+              : "PKCE sign-in, tokens verified server-side."
           }
           status={probe?.appResolved ? "Connected" : "Server enforced"}
         />
@@ -1326,9 +1286,9 @@ function SettingsView({ onNotice, isAdmin }: { onNotice: (message: string) => vo
           description={
             probe
               ? probe.operatorScopeApproved
-                ? "operator.access is approved for this app — operator tokens carry it at sign-in."
-                : "operator.access is NOT yet approved for this app in the Developer Console. Operator sign-ins work, but OnePass will deny operator checks until an admin approves the scope."
-              : "Event access is checked against OnePass on each request."
+                ? "operator.access approved — carried at sign-in."
+                : "operator.access not yet approved in the Console."
+              : "Checked live on every request."
           }
           status={probe ? (probe.operatorScopeApproved ? "Scope approved" : "Approval needed") : "Runtime checked"}
         />
@@ -1348,25 +1308,21 @@ function SettingsView({ onNotice, isAdmin }: { onNotice: (message: string) => vo
           description={
             lastDispatch
               ? `Last dispatch: ${lastDispatch.status}${lastDispatch.errorCode ? ` (${lastDispatch.errorCode})` : ""}${lastDispatch.updatedAt ? ` · ${formatTime(lastDispatch.updatedAt)}` : ""}.${lastHint ? ` ${lastHint}` : ""}`
-              : "No automated dispatch recorded yet. Event and check-in notices appear here after the first event."
+              : "No dispatches yet."
           }
           status={lastDispatch?.status === "sent" ? "Sending" : lastDispatch ? "Attention needed" : "Idle"}
         />
         {health && health.config.missingEnv.length > 0 && (
           <p className="rounded-none border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-950" role="alert">
-            Missing server configuration: {health.config.missingEnv.join(", ")}. Set these in the
-            deployment environment (never in browser code), then redeploy.
+            Missing: {health.config.missingEnv.join(", ")}. Set in deployment env, then redeploy.
           </p>
         )}
       </div>
 
       <section className="mt-8 rounded-none border bg-card p-6">
         <h2 className="font-bold">Sync OnePass integration</h2>
-        <p className="mt-1 text-sm leading-6 text-muted-foreground">
-          Declares this app&apos;s data-collection categories in OnePass, registers the
-          Attendance Overview CardShell card (an ICS admin must still approve it at
-          OnePass → Admin → CardShell), and pushes aggregate metrics + health to the
-          Admin Dashboard. Member-level data never leaves this app.
+        <p className="mt-1 text-sm text-muted-foreground">
+          Declares data collection, registers the dashboard card, pushes metrics + health.
         </p>
         <Button
           type="button"
@@ -1399,9 +1355,7 @@ function SettingsView({ onNotice, isAdmin }: { onNotice: (message: string) => vo
       <section className="mt-8 rounded-none border bg-card p-6">
         <h2 className="font-bold">Send OnePass notification</h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          Requires the approved <code>admin.notification.send</code> scope and Admin System
-          designation in OnePass. Sent server-to-server in category{" "}
-          <code>attendance</code>; recipient preferences remain enforced by OnePass.
+          To administrators, category <code>attendance</code>.
         </p>
         <form onSubmit={(event) => void sendNotification(event)} className="mt-4 space-y-3">
           <Field
