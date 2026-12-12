@@ -192,6 +192,20 @@
   animation: holo-sweep 5.5s ease-in-out infinite;
 }
 
+@keyframes scan-y {
+  0%,
+  100% {
+    top: 10%;
+  }
+  50% {
+    top: 88%;
+  }
+}
+
+.animate-scanline {
+  animation: scan-y 2.2s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-rise,
   .holo-ticket,

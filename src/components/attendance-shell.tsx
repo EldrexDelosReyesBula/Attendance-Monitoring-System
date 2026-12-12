@@ -142,6 +142,8 @@ export function AttendanceShell({
   initialView,
   inviteCode,
   inviteEvent,
+  email,
+  studentId,
 }: {
   isAdmin: boolean;
   userLabel?: string;
@@ -152,6 +154,8 @@ export function AttendanceShell({
   initialView?: View;
   inviteCode?: string;
   inviteEvent?: { code: string; title: string; venue: string; status: string };
+  email?: string;
+  studentId?: string;
 }) {
   const [view, setView] = useState<View>(initialView ?? "overview");
   const [events, setEvents] = useState<AttendanceEvent[]>([]);
@@ -457,7 +461,7 @@ export function AttendanceShell({
                 aria-current={view === id ? "page" : undefined}
               >
                 <Icon size={19} />
-                {label}
+                {id === "settings" && !isAdmin ? "Account" : label}
               </button>
             ))}
           </nav>
@@ -483,7 +487,7 @@ export function AttendanceShell({
                   aria-current={view === id ? "page" : undefined}
                 >
                   <Icon size={16} />
-                  {label}
+                  {id === "settings" && !isAdmin ? "Account" : label}
                 </button>
               ))}
             </div>
@@ -550,6 +554,12 @@ export function AttendanceShell({
                   canManage={isAdmin}
                   onCreate={openCreate}
                   onViewEvents={() => setView("events")}
+                  userLabel={userLabel}
+                  onOpenPass={() => setView("pass")}
+                  onOpenCheckin={(id) => {
+                    setCheckInEventId(id);
+                    setView("check-in");
+                  }}
                 />
               )}
               {view === "events" && (
@@ -583,7 +593,19 @@ export function AttendanceShell({
               {view === "pass" && (
                 <PassView userLabel={userLabel} memberNumber={memberNumber} qrPayload={qrPayload} />
               )}
-              {view === "settings" && <SettingsView onNotice={setNotice} isAdmin={isAdmin} />}
+              {view === "settings" && (
+                <SettingsView
+                  onNotice={setNotice}
+                  isAdmin={isAdmin}
+                  userLabel={userLabel}
+                  userPhoto={userPhoto}
+                  email={email}
+                  memberNumber={memberNumber}
+                  studentId={studentId}
+                  roleLabel={roleLabel}
+                  onOpenPass={() => setView("pass")}
+                />
+              )}
             </div>
           </div>
         </main>
@@ -823,13 +845,75 @@ function Overview({
   canManage,
   onCreate,
   onViewEvents,
+  userLabel,
+  onOpenPass,
+  onOpenCheckin,
 }: {
   events: AttendanceEvent[];
   canManage: boolean;
   onCreate: () => void;
   onViewEvents: () => void;
+  userLabel?: string;
+  onOpenPass: () => void;
+  onOpenCheckin: (id: string) => void;
 }) {
   const active = events.find((event) => event.status === "OPEN");
+  const firstName = (userLabel ?? "Member").split(/\s+/)[0];
+
+  if (!canManage) {
+    const openEvents = events.filter((event) => event.status === "OPEN");
+    return (
+      <>
+        <PageHeader
+          eyebrow="AdminShell · Home"
+          title={`Hello, ${firstName}`}
+          description="Your events and pass, in one place."
+        />
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Card className="p-5">
+            <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-muted-foreground">My pass</p>
+            <p className="mt-2 text-sm text-muted-foreground">Your OnePass QR for event gates.</p>
+            <Button type="button" className="mt-4 w-full sm:w-auto" onClick={onOpenPass}>
+              <IdentificationCard size={16} /> Show my pass
+            </Button>
+          </Card>
+          <Card className="p-5">
+            <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-muted-foreground">Check-in</p>
+            <p className="mt-2 text-sm text-muted-foreground">
+              {openEvents.length > 0
+                ? `${openEvents.length} event${openEvents.length === 1 ? "" : "s"} open now.`
+                : "No events are open right now."}
+            </p>
+            <Button type="button" variant="outline" className="mt-4 w-full sm:w-auto" onClick={onViewEvents}>
+              <QrCode size={16} /> {openEvents.length > 0 ? "Open events" : "View events"}
+            </Button>
+          </Card>
+        </div>
+
+        <h2 className="mb-3 mt-8 text-base font-bold">Open now</h2>
+        {openEvents.length === 0 ? (
+          <EmptyState label="Nothing open yet. When an admin opens an event, it appears here — and in your OnePass notifications." />
+        ) : (
+          <div className="space-y-3">
+            {openEvents.map((event) => (
+              <div key={event.id} className="flex flex-wrap items-center gap-3 border border-l-4 border-l-emerald-500 bg-card px-4 py-3">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-semibold">{event.title}</p>
+                  <p className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground">
+                    <MapPin size={13} /> {event.venue} · {event.time}
+                  </p>
+                </div>
+                <Status status={event.status} />
+                <Button type="button" size="sm" onClick={() => onOpenCheckin(event.id)}>
+                  <QrCode size={15} /> Check in here
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
+      </>
+    );
+  }
   return (
     <>
       <PageHeader
@@ -965,7 +1049,9 @@ function EventsView({
                 <div className="flex flex-wrap items-center gap-3">
                   <h2 className="text-lg font-bold">{event.title}</h2>
                   <Status status={event.status} />
-                  <span className="text-xs text-muted-foreground">{event.present} present</span>
+                  {canManage && (
+                    <span className="text-xs text-muted-foreground">{event.present} present</span>
+                  )}
                 </div>
                 <p className="mt-2 flex items-center gap-1.5 text-sm text-muted-foreground">
                   <MapPin size={16} />
@@ -991,19 +1077,21 @@ function EventsView({
                   </Button>
                 )}
                 {pendingStatusId === event.id && <Spinner />}
-                <select
-                  value={event.status}
-                  disabled={!canManage || pendingStatusId === event.id}
-                  onChange={(item) => void onStatusChange(event.id, item.target.value as EventStatus)}
-                  className="h-9 rounded-none border bg-card px-3 text-xs font-semibold disabled:opacity-60"
-                  aria-label={`Change status for ${event.title}`}
-                >
-                  <option>DRAFT</option>
-                  <option>OPEN</option>
-                  <option>SCHEDULED</option>
-                  <option>PAUSED</option>
-                  <option>CLOSED</option>
-                </select>
+                {canManage && (
+                  <select
+                    value={event.status}
+                    disabled={pendingStatusId === event.id}
+                    onChange={(item) => void onStatusChange(event.id, item.target.value as EventStatus)}
+                    className="h-9 rounded-none border bg-card px-3 text-xs font-semibold disabled:opacity-60"
+                    aria-label={`Change status for ${event.title}`}
+                  >
+                    <option>DRAFT</option>
+                    <option>OPEN</option>
+                    <option>SCHEDULED</option>
+                    <option>PAUSED</option>
+                    <option>CLOSED</option>
+                  </select>
+                )}
                 {canManage && (
                   <Button
                     type="button"
@@ -1038,125 +1126,153 @@ function EventsView({
 }
 
 function OperatorsView({ events, isAdmin }: { events: AttendanceEvent[]; isAdmin: boolean }) {
-  const [eventId, setEventId] = useState("");
+  const selectable = events.filter((event) => event.status !== "CLOSED").slice(0, 20);
+  const [rows, setRows] = useState<Record<string, OperatorAccessResult>>({});
   const [checking, setChecking] = useState(false);
-  const [result, setResult] = useState<OperatorAccessResult | null>(null);
-  const selectable = events.filter((event) => event.status !== "CLOSED");
-  const selectedEventId = eventId || selectable[0]?.id || "";
+  const [anyScopeMissing, setAnyScopeMissing] = useState(false);
 
-  async function checkAccess() {
-    if (!selectedEventId) return;
+  const checkAll = useCallback(async () => {
+    const targets = events.filter((event) => event.status !== "CLOSED").slice(0, 20);
+    if (isAdmin || targets.length === 0) return;
     setChecking(true);
     try {
-      const response = await apiFetch(
-        `/api/operator-access?resource_type=event&resource_id=${encodeURIComponent(selectedEventId)}`,
-        { cache: "no-store" },
+      const entries = await Promise.all(
+        targets.map(async (event) => {
+          try {
+            const response = await apiFetch(
+              `/api/operator-access?resource_type=event&resource_id=${encodeURIComponent(event.id)}`,
+              { cache: "no-store" },
+            );
+            const payload = (await response.json().catch(() => ({}))) as OperatorAccessResult;
+            return [
+              event.id,
+              {
+                ...payload,
+                active: payload.active === true,
+                permissions: Array.isArray(payload.permissions) ? payload.permissions : [],
+                can_check_in: payload.can_check_in === true,
+              },
+            ] as const;
+          } catch {
+            return [
+              event.id,
+              { active: false, permissions: [], can_check_in: false } as OperatorAccessResult,
+            ] as const;
+          }
+        }),
       );
-      const payload = (await response.json().catch(() => ({}))) as OperatorAccessResult;
-      setResult({
-        ...payload,
-        active: payload.active === true,
-        permissions: Array.isArray(payload.permissions) ? payload.permissions : [],
-        can_check_in: payload.can_check_in === true,
-      });
-    } catch {
-      setResult({
-        active: false,
-        permissions: [],
-        can_check_in: false,
-        message: "Operator access check failed. Check your connection and try again.",
-      });
+      const next: Record<string, OperatorAccessResult> = {};
+      let scopeMissing = false;
+      for (const [id, result] of entries) {
+        next[id] = result;
+        if (result.scope_missing) scopeMissing = true;
+      }
+      setRows(next);
+      setAnyScopeMissing(scopeMissing);
     } finally {
       setChecking(false);
     }
-  }
+  }, [isAdmin, events]);
+
+  useEffect(() => {
+    queueMicrotask(() => void checkAll());
+  }, [checkAll]);
+
+  const assignedCount = isAdmin
+    ? selectable.length
+    : Object.values(rows).filter((r) => r.can_check_in).length;
 
   return (
     <>
       <PageHeader
         eyebrow="AdminShell · Operators"
-        title="Designated operators"
-        description="Your live OnePass operator permissions, per event."
+        title="Your operator access"
+        description="Live from OnePass, per event."
+        action={
+          !isAdmin ? (
+            <Button type="button" variant="outline" onClick={() => void checkAll()} disabled={checking}>
+              {checking ? <Spinner /> : null}
+              {checking ? "Checking…" : "Check again"}
+            </Button>
+          ) : undefined
+        }
       />
-      <div className="rounded-none border border-blue-200 bg-blue-50 p-4 text-sm text-blue-950">
-        {isAdmin
-          ? "Assign operators in OnePass → Tool Operators. This checks the account you are signed in with."
-          : "Pick an event to see your operator permissions."}
-      </div>
-      <section className="mt-6 rounded-none border bg-card p-6">
-        <label className="block text-sm font-semibold">
-          Event
-          <select
-            value={selectedEventId}
-            onChange={(event) => {
-              setEventId(event.target.value);
-              setResult(null);
-            }}
-            className="mt-2 w-full rounded-none border border-input px-3 py-2.5 text-sm"
-          >
-            <option value="">Select an event</option>
-            {selectable.map((event) => (
-              <option key={event.id} value={event.id}>
-                {event.title} ({event.status.toLowerCase()})
-              </option>
-            ))}
-          </select>
-        </label>
-        <Button
-          type="button"
-          onClick={() => void checkAccess()}
-          disabled={!selectedEventId || checking}
-          className="mt-4"
-        >
-          {checking ? <Spinner /> : null}
-          {checking ? "Checking OnePass…" : "Check my OnePass access"}
-        </Button>
 
-        {result && (
-          <div className="mt-5 space-y-3" role="status">
-            <p className="flex flex-wrap items-center gap-2 text-sm font-semibold">
-              {result.can_check_in ? (
-                <>
-                  <CheckCircle size={20} className="text-emerald-600" />
-                  You can run QR check-in for this event.
-                </>
-              ) : (
-                <>
-                  <WarningCircle size={20} className="text-amber-600" />
-                  No check-in permission for this event.
-                </>
-              )}
-            </p>
-            {result.permissions.length > 0 && (
-              <div className="flex flex-wrap gap-2">
-                {result.permissions.map((permission) => (
-                  <span
-                    key={permission}
-                    className="rounded-none bg-secondary px-2.5 py-1 text-xs font-medium text-foreground/80"
-                  >
-                    {permission}
-                  </span>
-                ))}
-              </div>
-            )}
-            {result.scope_missing && (
-              <p className="rounded-none border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950">
-                Your sign-in is missing the <code>operator.access</code> scope.
-                An ICS admin must approve it for this app in the OnePass
-                Developer Console — then sign out and back in.
-              </p>
-            )}
-            {result.hint && !result.scope_missing && (
-              <p className="text-sm text-muted-foreground">{result.hint}</p>
-            )}
-            {result.message && <p className="text-sm text-muted-foreground">{result.message}</p>}
-            {!result.can_check_in && !result.scope_missing && !result.hint && !result.message && (
-              <p className="text-sm text-muted-foreground">
-                Ask an ICS administrator to assign you as an operator for this
-                event in the OnePass Tool Operators console.
-              </p>
-            )}
+      {isAdmin ? (
+        <div className="flex items-start gap-3 border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-950" role="status">
+          <CheckCircle size={18} className="mt-0.5 shrink-0" />
+          <span>
+            You’re signed in as an administrator — check-in is permitted for every event.
+            Assign member operators in OnePass → Tool Operators.
+          </span>
+        </div>
+      ) : anyScopeMissing ? (
+        <div className="flex flex-wrap items-center gap-3 border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950" role="status">
+          <WarningCircle size={18} className="shrink-0" />
+          <span className="flex-1">
+            This sign-in lacks <code>operator.access</code>. An ICS admin must approve it in the
+            OnePass Console — then sign in again.
+          </span>
+          <Button asChild size="sm" variant="outline">
+            <a href="/api/auth/onepass/start?prompt=consent">Sign in again</a>
+          </Button>
+        </div>
+      ) : (
+        <div className="border bg-card px-4 py-3 text-sm" role="status">
+          {checking && Object.keys(rows).length === 0
+            ? "Checking your assignments…"
+            : assignedCount > 0
+              ? `You can run check-in for ${assignedCount} event${assignedCount === 1 ? "" : "s"}.`
+              : "No operator assignments yet. Ask an ICS administrator to assign you to an event."}
+        </div>
+      )}
+
+      <section className="mt-6 border bg-card">
+        {checking && Object.keys(rows).length === 0 ? (
+          <div className="space-y-3 p-5" role="status" aria-label="Checking operator access">
+            <Skeleton className="h-14 w-full" />
+            <Skeleton className="h-14 w-full" />
+            <Skeleton className="h-14 w-full" />
           </div>
+        ) : selectable.length === 0 ? (
+          <p className="p-6 text-sm text-muted-foreground">No active events to check.</p>
+        ) : (
+          <ul className="divide-y">
+            {selectable.map((event) => {
+              const result = rows[event.id];
+              const allowed = isAdmin || result?.can_check_in === true;
+              return (
+                <li key={event.id} className="flex flex-wrap items-center gap-3 px-5 py-4">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-semibold">{event.title}</p>
+                    <p className="mt-0.5 text-xs text-muted-foreground">
+                      {event.venue} · {event.status.toLowerCase()}
+                    </p>
+                    {result && result.permissions.length > 0 && (
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {result.permissions.map((permission) => (
+                          <span key={permission} className="bg-secondary px-2 py-0.5 text-[11px] font-medium">
+                            {permission}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  {checking && !result && !isAdmin ? (
+                    <span className="flex items-center gap-2 text-xs text-muted-foreground"><Spinner size={14} /> Checking</span>
+                  ) : allowed ? (
+                    <span className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-emerald-700">
+                      <CheckCircle size={16} /> Can scan
+                    </span>
+                  ) : (
+                    <span className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-muted-foreground">
+                      <WarningCircle size={16} /> No access
+                    </span>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
         )}
       </section>
     </>
@@ -1184,7 +1300,9 @@ function CheckInView({
     eventId: string;
     allowed: boolean;
     hint: string;
+    scopeMissing?: boolean;
   } | null>(null);
+  const [accessRetry, setAccessRetry] = useState(0);
   const videoRef = useRef<HTMLVideoElement>(null);
   const controlsRef = useRef<{ stop: () => void } | null>(null);
   const firedRef = useRef(false);
@@ -1214,6 +1332,11 @@ function CheckInView({
       : accessResult && accessResult.eventId === selectedEventId
         ? accessResult.hint
         : "Verifying your OnePass operator access…";
+  const scopeMissing = Boolean(
+    accessResult &&
+      accessResult.eventId === selectedEventId &&
+      accessResult.scopeMissing,
+  );
 
   useEffect(() => {
     if (!selectedEventId || isAdmin) return;
@@ -1236,9 +1359,10 @@ function CheckInView({
           setAccessResult({
             eventId: selectedEventId,
             allowed: false,
+            scopeMissing: payload.scope_missing === true,
             hint: payload.scope_missing
-              ? "Your sign-in lacks the operator.access scope. Ask an ICS admin to approve it in the OnePass Developer Console, then sign out and back in."
-              : "You are not assigned as an operator for this event. Ask an ICS administrator to assign you in the OnePass Tool Operators console.",
+              ? "This sign-in doesn’t include operator access yet. Sign in again once an ICS admin approves it — or ask to be assigned to this event."
+              : "You’re not assigned as an operator for this event yet. Ask an ICS administrator to assign you.",
           });
         }
       } catch {
@@ -1254,7 +1378,8 @@ function CheckInView({
     return () => {
       cancelled = true;
     };
-  }, [selectedEventId, isAdmin]);
+    // accessRetry included so "Check again" re-runs verification.
+  }, [selectedEventId, isAdmin, accessRetry]);
 
   const [submitting, setSubmitting] = useState(false);
 
@@ -1390,77 +1515,107 @@ function CheckInView({
             ) : (
               <WarningCircle size={18} className="mt-0.5 shrink-0" />
             )}
-            <span>
+            <span className="flex-1">
               {accessState === "checking" ? "Verifying your OnePass operator access…" : accessHint}
             </span>
+            {accessState === "denied" && selectedEventId && (
+              <span className="flex shrink-0 flex-wrap gap-2">
+                <Button type="button" size="sm" variant="outline" onClick={() => setAccessRetry((n) => n + 1)}>
+                  Check again
+                </Button>
+                {scopeMissing && (
+                  <Button asChild size="sm" variant="outline">
+                    <a href="/api/auth/onepass/start?prompt=consent">Sign in again</a>
+                  </Button>
+                )}
+              </span>
+            )}
           </p>
         )}
 
-        <div className="mt-5 overflow-hidden rounded-none bg-slate-950">
-          <video
-            ref={videoRef}
-            className={`aspect-video w-full object-cover ${scanning ? "block" : "hidden"}`}
-            muted
-            playsInline
-            aria-label="Phone camera QR scanner"
-          />
-          <div
-            className={`${scanning ? "hidden" : "flex"} aspect-video flex-col items-center justify-center gap-3 text-slate-400`}
-          >
-            <QrCode size={46} />
-            <p className="text-sm">Camera is off</p>
-          </div>
-        </div>
-        <div className="mt-5 flex justify-center">
-          {scanning ? (
-            <Button type="button" variant="outline" size="lg" onClick={stopScanner}>
-              Stop camera
-            </Button>
-          ) : (
-            <Button
-              type="button"
-              size="lg"
-              onClick={() => void startScanner()}
-              disabled={!selectedEventId || accessState !== "allowed"}
-            >
-              Start phone camera
-            </Button>
-          )}
-        </div>
+        {accessState === "checking" && selectedEventId && (
+          <Skeleton className="mx-auto mt-5 aspect-[4/3] w-full max-w-xl" />
+        )}
 
-        <form
-          className="mt-6 border-t pt-5"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const payload = manualPayload.trim();
-            if (!payload || !selectedEventId || accessState !== "allowed") return;
-            void submitPayload(payload)
-              .then(() => setManualPayload(""))
-              .catch(() =>
-                onNotice("Check-in request failed. Check your connection and try again."),
-              );
-          }}
-        >
-          <Label htmlFor="manual-qr">No camera? Paste a QR payload</Label>
-          <div className="mt-2 flex gap-2">
-            <Input
-              id="manual-qr"
-              value={manualPayload}
-              onChange={(event) => setManualPayload(event.target.value)}
-              placeholder="Paste the scanned OnePass QR payload or verification URL…"
-              disabled={!selectedEventId || accessState !== "allowed"}
-            />
-            <Button
-              type="submit"
-              variant="secondary"
-              disabled={!manualPayload.trim() || !selectedEventId || accessState !== "allowed" || submitting}
-            >
-              {submitting ? <Spinner /> : null}
-              {submitting ? "Verifying…" : "Verify payload"}
-            </Button>
-          </div>
+        {accessState === "allowed" && (
+          <>
+            <div className="relative mx-auto mt-5 w-full max-w-xl overflow-hidden bg-neutral-950">
+              <video
+                ref={videoRef}
+                className={`aspect-[4/3] w-full object-cover ${scanning ? "block" : "hidden"}`}
+                muted
+                playsInline
+                aria-label="Phone camera QR scanner"
+              />
+              <div
+                className={`${scanning ? "hidden" : "flex"} aspect-[4/3] flex-col items-center justify-center gap-3 text-neutral-400`}
+              >
+                <QrCode size={46} />
+                <p className="text-sm">Camera off — start it to scan</p>
+              </div>
+              {scanning && (
+                <>
+                  <span aria-hidden="true" className="absolute left-4 top-4 size-8 border-l-2 border-t-2 border-white/80" />
+                  <span aria-hidden="true" className="absolute right-4 top-4 size-8 border-r-2 border-t-2 border-white/80" />
+                  <span aria-hidden="true" className="absolute bottom-4 left-4 size-8 border-b-2 border-l-2 border-white/80" />
+                  <span aria-hidden="true" className="absolute bottom-4 right-4 size-8 border-b-2 border-r-2 border-white/80" />
+                  <span aria-hidden="true" className="animate-scanline absolute left-8 right-8 h-0.5 bg-red-400/90 shadow-[0_0_12px_rgba(248,113,113,0.9)]" />
+                </>
+              )}
+            </div>
+            <div className="mt-5 flex justify-center">
+              {scanning ? (
+                <Button type="button" variant="outline" size="lg" onClick={stopScanner}>
+                  Stop camera
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  size="lg"
+                  className="w-full sm:w-auto"
+                  onClick={() => void startScanner()}
+                  disabled={!selectedEventId || submitting}
+                >
+                  {submitting ? <Spinner /> : null}
+                  Start phone camera
+                </Button>
+              )}
+            </div>
 
-        </form>
+            <form
+              className="mx-auto mt-6 w-full max-w-xl border-t pt-5"
+              onSubmit={(event) => {
+                event.preventDefault();
+                const payload = manualPayload.trim();
+                if (!payload || !selectedEventId) return;
+                void submitPayload(payload)
+                  .then(() => setManualPayload(""))
+                  .catch(() =>
+                    onNotice("Check-in request failed. Check your connection and try again."),
+                  );
+              }}
+            >
+              <Label htmlFor="manual-qr">No camera? Paste a QR payload</Label>
+              <div className="mt-2 flex gap-2">
+                <Input
+                  id="manual-qr"
+                  value={manualPayload}
+                  onChange={(event) => setManualPayload(event.target.value)}
+                  placeholder="Paste the scanned OnePass QR payload or verification URL…"
+                />
+                <Button
+                  type="submit"
+                  variant="secondary"
+                  disabled={!manualPayload.trim() || submitting}
+                >
+                  {submitting ? <Spinner /> : null}
+                  {submitting ? "Verifying…" : "Verify payload"}
+                </Button>
+              </div>
+            </form>
+          </>
+        )}
+
       </section>
     </>
   );
@@ -1554,7 +1709,27 @@ const DISPATCH_HINTS: Record<string, string> = {
     "Approve notification.send / admin.notification.send for this app in the Developer Console.",
 };
 
-function SettingsView({ onNotice, isAdmin }: { onNotice: (message: string) => void; isAdmin: boolean }) {
+function SettingsView({
+  onNotice,
+  isAdmin,
+  userLabel,
+  userPhoto,
+  email,
+  memberNumber,
+  studentId,
+  roleLabel,
+  onOpenPass,
+}: {
+  onNotice: (message: string) => void;
+  isAdmin: boolean;
+  userLabel?: string;
+  userPhoto?: string;
+  email?: string;
+  memberNumber?: string;
+  studentId?: string;
+  roleLabel?: string;
+  onOpenPass: () => void;
+}) {
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [sending, setSending] = useState(false);
@@ -1649,15 +1824,67 @@ function SettingsView({ onNotice, isAdmin }: { onNotice: (message: string) => vo
   }
 
   if (!isAdmin) {
+    const accountRows: Array<[string, string | undefined]> = [
+      ["Name", userLabel],
+      ["Email", email],
+      ["Member no.", memberNumber],
+      ["Student ID", studentId],
+      ["Role", roleLabel ?? "Member"],
+    ];
     return (
       <>
         <PageHeader
-          eyebrow="AdminShell · Settings"
-          title="Attendance Monitoring System"
-          description="Integrations at a glance."
+          eyebrow="AdminShell · Account"
+          title="Your account"
+          description="Your OnePass identity in this app."
         />
-        <div className="rounded-none border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-950">
-          Administrator access required.
+        <Card className="p-5">
+          <div className="flex flex-wrap items-center gap-4">
+            {userPhoto ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={userPhoto} alt="" referrerPolicy="no-referrer" className="size-14 border object-cover" />
+            ) : (
+              <span className="grid size-14 place-items-center border bg-accent text-base font-bold text-primary">
+                {(userLabel ?? "?").split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase() ?? "").join("")}
+              </span>
+            )}
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-lg font-bold">{userLabel ?? "Signed-in member"}</p>
+              <p className="truncate text-sm text-muted-foreground">{email ?? "OnePass account"}</p>
+            </div>
+            <Button asChild variant="outline" size="sm">
+              <a href="/api/auth/onepass/logout">Sign out</a>
+            </Button>
+          </div>
+          <dl className="mt-5 grid gap-x-8 gap-y-3 border-t pt-5 sm:grid-cols-2">
+            {accountRows
+              .filter(([, value]) => value)
+              .map(([label, value]) => (
+                <div key={label} className="flex items-baseline justify-between gap-4 text-sm">
+                  <dt className="text-muted-foreground">{label}</dt>
+                  <dd className="truncate font-medium">{value}</dd>
+                </div>
+              ))}
+          </dl>
+        </Card>
+
+        <div className="mt-4 grid gap-4 sm:grid-cols-2">
+          <Card className="p-5">
+            <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-muted-foreground">My pass</p>
+            <p className="mt-2 text-sm text-muted-foreground">Your scannable OnePass QR for event gates.</p>
+            <Button type="button" className="mt-4 w-full sm:w-auto" onClick={onOpenPass}>
+              <IdentificationCard size={16} /> Show my pass
+            </Button>
+          </Card>
+          <Card className="p-5">
+            <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-muted-foreground">OnePass account</p>
+            <p className="mt-2 text-sm text-muted-foreground">Connected apps, notifications, and privacy controls live in OnePass.</p>
+            <Button asChild variant="outline" className="mt-4 w-full sm:w-auto">
+              <a href="https://onepass-gdbe.onrender.com/dashboard" target="_blank" rel="noopener noreferrer">
+                Open OnePass dashboard
+              </a>
+            </Button>
+          </Card>
         </div>
       </>
     );

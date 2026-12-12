@@ -125,6 +125,10 @@ async function SessionAwareHome({
         }
         inviteCode={inviteEvent?.code}
         inviteEvent={inviteEvent}
+        email={typeof claims.email === "string" ? claims.email : undefined}
+        studentId={
+          typeof claims.student_id === "string" ? claims.student_id : undefined
+        }
         initialView={
           (["overview", "events", "operators", "check-in", "pass", "settings"] as const).includes(
             (Array.isArray(params.view) ? params.view[0] : params.view) as
