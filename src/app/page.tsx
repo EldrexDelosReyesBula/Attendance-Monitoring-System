@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { CheckCircle, QrCode, ShieldCheck, UsersThree, WarningCircle } from "@phosphor-icons/react/dist/ssr";
 import { Suspense, type ReactNode } from "react";
 
+import { AdminShellInit } from "@/components/adminshell-init";
 import { AttendanceShell } from "@/components/attendance-shell";
 import { EventTicket } from "@/components/event-ticket";
 import { OnePassButton } from "@/components/onepass-button";
@@ -11,10 +12,42 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { getFirebaseAdmin } from "@/lib/server/firebase-admin";
+import { normalizeInviteCode } from "@/lib/server/invites";
 import {
   ACCESS_TOKEN_COOKIE,
   REFRESH_TOKEN_COOKIE,
 } from "@/lib/server/oauth";
+
+export type InviteEventSummary = {
+  code: string;
+  title: string;
+  venue: string;
+  status: string;
+};
+
+/** Resolve ?invite=CODE to its event (no auth needed to *view* the invite). */
+async function lookupInvite(raw: string | undefined): Promise<InviteEventSummary | undefined> {
+  const code = normalizeInviteCode(raw);
+  if (!code) return undefined;
+  try {
+    const { firestore } = getFirebaseAdmin();
+    const inviteSnap = await firestore.collection("event_invites").doc(code).get();
+    if (!inviteSnap.exists || inviteSnap.get("revoked") === true) return undefined;
+    const eventId = String(inviteSnap.get("eventId") ?? "");
+    if (!eventId) return undefined;
+    const eventSnap = await firestore.collection("events").doc(eventId).get();
+    if (!eventSnap.exists) return undefined;
+    return {
+      code,
+      title: String(eventSnap.get("title") ?? "Untitled event"),
+      venue: String(eventSnap.get("venue") ?? ""),
+      status: String(eventSnap.get("status") ?? ""),
+    };
+  } catch {
+    return undefined;
+  }
+}
 import {
   isAdminClaims,
   tryResolveSessionDetailed,
@@ -52,6 +85,7 @@ async function SessionAwareHome({
     expected_redirect_uri?: string | string[];
     registered_redirect_uris?: string | string[];
     view?: string | string[];
+    invite?: string | string[];
   }>;
 }) {
   const params = await searchParams;
@@ -64,6 +98,9 @@ async function SessionAwareHome({
   const registeredRedirectUris = Array.isArray(params.registered_redirect_uris)
     ? params.registered_redirect_uris[0]
     : params.registered_redirect_uris;
+  const inviteEvent = await lookupInvite(
+    Array.isArray(params.invite) ? params.invite[0] : params.invite,
+  );
 
   const jar = await cookies();
   const refreshToken = jar.get(REFRESH_TOKEN_COOKIE)?.value;
@@ -86,6 +123,8 @@ async function SessionAwareHome({
         qrPayload={
           typeof claims.qr_payload === "string" ? claims.qr_payload : undefined
         }
+        inviteCode={inviteEvent?.code}
+        inviteEvent={inviteEvent}
         initialView={
           (["overview", "events", "operators", "check-in", "pass", "settings"] as const).includes(
             (Array.isArray(params.view) ? params.view[0] : params.view) as
@@ -132,6 +171,7 @@ async function SessionAwareHome({
       authError={derivedError}
       expectedRedirectUri={expectedRedirectUri}
       registeredRedirectUris={registeredRedirectUris}
+      inviteEvent={inviteEvent}
     />
   );
 }
@@ -156,10 +196,12 @@ function LandingPage({
   authError,
   expectedRedirectUri,
   registeredRedirectUris,
+  inviteEvent,
 }: {
   authError?: string;
   expectedRedirectUri?: string;
   registeredRedirectUris?: string;
+  inviteEvent?: InviteEventSummary;
 }) {
   const baseMessage = authError
     ? (AUTH_ERROR_MESSAGES[authError] ??
@@ -198,6 +240,7 @@ function LandingPage({
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
       />
+      <AdminShellInit />
       <header className="border-b border-white/10 bg-neutral-950/90 backdrop-blur">
         <div className="mx-auto flex max-w-7xl items-center justify-between px-6 py-5 lg:px-10">
           <div className="flex items-center gap-3">
@@ -242,6 +285,29 @@ function LandingPage({
               .
             </p>
           )}
+        </div>
+      )}
+
+      {inviteEvent && (
+        <div className="mx-auto max-w-7xl px-6 pt-8 lg:px-10">
+          <Card className="animate-rise border-l-4 border-l-emerald-500 bg-neutral-900 text-neutral-50">
+            <CardContent className="flex flex-wrap items-center gap-4 p-5">
+              <div className="min-w-0 flex-1">
+                <p className="text-[10px] font-bold uppercase tracking-[0.25em] text-emerald-300">
+                  You’re invited · Code {inviteEvent.code}
+                </p>
+                <p className="mt-1 truncate text-xl font-bold">{inviteEvent.title}</p>
+                <p className="mt-0.5 text-sm text-neutral-400">
+                  {inviteEvent.venue}
+                  {inviteEvent.status ? ` · ${inviteEvent.status}` : ""}
+                </p>
+              </div>
+              <OnePassButton
+                href={`/api/auth/onepass/start?returnTo=${encodeURIComponent(`/?invite=${inviteEvent.code}`)}`}
+                label="Sign in to view my pass"
+              />
+            </CardContent>
+          </Card>
         </div>
       )}
 

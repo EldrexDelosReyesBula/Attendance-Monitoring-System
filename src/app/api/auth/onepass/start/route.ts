@@ -5,11 +5,13 @@ import {
   createOAuthState,
   createPkcePair,
   oauthConfig,
+  OAUTH_RETURN_TO_COOKIE,
   OAUTH_STATE_COOKIE,
   PKCE_VERIFIER_COOKIE,
   requestOrigin,
   resolveRedirectUri,
   sanitizePromptParam,
+  sanitizeReturnTo,
   sessionCookieOptions,
 } from "@/lib/server/oauth";
 import {
@@ -65,6 +67,10 @@ export async function GET(request: NextRequest) {
     // an account and OnePass redirects back.
     response.cookies.set(OAUTH_STATE_COOKIE, state, sessionCookieOptions(3600));
     response.cookies.set(PKCE_VERIFIER_COOKIE, verifier, sessionCookieOptions(3600));
+    const returnTo = sanitizeReturnTo(request.nextUrl.searchParams.get("returnTo"));
+    if (returnTo) {
+      response.cookies.set(OAUTH_RETURN_TO_COOKIE, returnTo, sessionCookieOptions(3600));
+    }
     return response;
   } catch (error) {
     return errorResponse(error);

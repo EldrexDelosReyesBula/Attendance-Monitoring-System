@@ -8,6 +8,22 @@ import { configError } from "@/lib/server/http";
 export const ACCESS_TOKEN_COOKIE = "onepass_access_token";
 export const REFRESH_TOKEN_COOKIE = "onepass_refresh_token";
 export const OAUTH_STATE_COOKIE = "onepass_oauth_state";
+export const OAUTH_RETURN_TO_COOKIE = "onepass_return_to";
+
+/** Only same-origin relative paths may be used as post-login targets. */
+export function sanitizeReturnTo(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (
+    !trimmed.startsWith("/") ||
+    trimmed.startsWith("//") ||
+    trimmed.includes("\\") ||
+    trimmed.length > 512
+  ) {
+    return null;
+  }
+  return trimmed;
+}
 export const PKCE_VERIFIER_COOKIE = "onepass_pkce_verifier";
 /** Refresh tokens are long-lived; the cookie mirrors that (30 days). */
 export const REFRESH_TOKEN_COOKIE_MAX_AGE = 30 * 24 * 60 * 60;
@@ -135,20 +151,26 @@ export function createOAuthState() {
 }
 
 export function sessionCookieOptions(maxAge: number) {
+  const production = process.env.NODE_ENV === "production";
   return {
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax" as const,
+    secure: production,
+    // Production: SameSite=None so the session survives inside the
+    // OnePass AdminShell cross-site iframe (Lax cookies are withheld
+    // there, which left the canvas blank/signed-out). None requires
+    // Secure, hence production-only. Dev (http localhost) stays Lax.
+    sameSite: (production ? "none" : "lax") as "none" | "lax",
     maxAge,
     path: "/",
   };
 }
 
 export function clearCookie(response: NextResponse, name: string) {
+  const { secure, sameSite } = sessionCookieOptions(0);
   response.cookies.set(name, "", {
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
+    secure,
+    sameSite,
     maxAge: 0,
     path: "/",
   });

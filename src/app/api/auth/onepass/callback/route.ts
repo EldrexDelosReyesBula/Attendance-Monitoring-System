@@ -3,6 +3,8 @@ import { connection, NextRequest, NextResponse } from "next/server";
 import { fetchSignal, HttpError } from "@/lib/server/http";
 import {
   ACCESS_TOKEN_COOKIE,
+  clearCookie,
+  OAUTH_RETURN_TO_COOKIE,
   OAUTH_STATE_COOKIE,
   oauthConfig,
   PKCE_VERIFIER_COOKIE,
@@ -10,6 +12,7 @@ import {
   resolveRedirectUri,
   REFRESH_TOKEN_COOKIE,
   REFRESH_TOKEN_COOKIE_MAX_AGE,
+  sanitizeReturnTo,
   sessionCookieOptions,
 } from "@/lib/server/oauth";
 
@@ -18,14 +21,8 @@ function redirectWithError(request: NextRequest, code: string) {
     new URL(`/?auth_error=${encodeURIComponent(code)}`, request.url),
   );
   // Expire the one-time OAuth cookies on every callback outcome.
-  for (const name of [OAUTH_STATE_COOKIE, PKCE_VERIFIER_COOKIE]) {
-    response.cookies.set(name, "", {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-      maxAge: 0,
-      path: "/",
-    });
+  for (const name of [OAUTH_STATE_COOKIE, PKCE_VERIFIER_COOKIE, OAUTH_RETURN_TO_COOKIE]) {
+    clearCookie(response, name);
   }
   return response;
 }
@@ -102,15 +99,11 @@ export async function GET(request: NextRequest) {
       return redirectWithError(request, "oauth_token_exchange_failed");
     }
 
-    const response = NextResponse.redirect(new URL("/", request.url));
-    for (const name of [OAUTH_STATE_COOKIE, PKCE_VERIFIER_COOKIE]) {
-      response.cookies.set(name, "", {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === "production",
-        sameSite: "lax",
-        maxAge: 0,
-        path: "/",
-      });
+    const returnTo =
+      sanitizeReturnTo(request.cookies.get(OAUTH_RETURN_TO_COOKIE)?.value) ?? "/";
+    const response = NextResponse.redirect(new URL(returnTo, request.url));
+    for (const name of [OAUTH_STATE_COOKIE, PKCE_VERIFIER_COOKIE, OAUTH_RETURN_TO_COOKIE]) {
+      clearCookie(response, name);
     }
     response.cookies.set(
       ACCESS_TOKEN_COOKIE,

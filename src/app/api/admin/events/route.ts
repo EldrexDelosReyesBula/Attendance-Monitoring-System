@@ -5,6 +5,7 @@ import { NextRequest, NextResponse } from "next/server";
 import type { DocumentReference } from "firebase-admin/firestore";
 
 import { dispatchAttendanceNotification } from "@/lib/server/attendance-notifications";
+import { pushDashboardMetrics } from "@/lib/server/dashboard-metrics";
 import { getFirebaseAdmin } from "@/lib/server/firebase-admin";
 import {
   badRequest,
@@ -149,6 +150,8 @@ export async function POST(request: NextRequest) {
       body: `${event.title} was created for ${event.venue}.`,
       actionUrl: "/",
     });
+    // Keep the OnePass CardShell card + health widget current.
+    await pushDashboardMetrics(firestore).catch(() => undefined);
 
     return NextResponse.json({ id: reference.id, present: 0, ...event }, { status: 201 });
   } catch (error) {
@@ -189,6 +192,7 @@ export async function PATCH(request: NextRequest) {
         actionUrl: "/?view=pass",
         actionLabel: "Show my pass",
       });
+      await pushDashboardMetrics(firestore).catch(() => undefined);
     }
     return NextResponse.json({ id, status });
   } catch (error) {

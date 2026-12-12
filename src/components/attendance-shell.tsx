@@ -9,6 +9,7 @@ import {
   Gear,
   House,
   IdentificationCard,
+  LinkSimple,
   MapPin,
   Plus,
   QrCode,
@@ -21,6 +22,7 @@ import {
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { AdminShellUser } from "@icsnpc/onepass-admin-bridge";
+import { QRCode as QRCodeSVG } from "react-qr-code";
 
 import { EventTicket } from "@/components/event-ticket";
 import { Button } from "@/components/ui/button";
@@ -138,6 +140,8 @@ export function AttendanceShell({
   memberNumber,
   qrPayload,
   initialView,
+  inviteCode,
+  inviteEvent,
 }: {
   isAdmin: boolean;
   userLabel?: string;
@@ -146,6 +150,8 @@ export function AttendanceShell({
   memberNumber?: string;
   qrPayload?: string;
   initialView?: View;
+  inviteCode?: string;
+  inviteEvent?: { code: string; title: string; venue: string; status: string };
 }) {
   const [view, setView] = useState<View>(initialView ?? "overview");
   const [events, setEvents] = useState<AttendanceEvent[]>([]);
@@ -156,6 +162,42 @@ export function AttendanceShell({
   const [checkInEventId, setCheckInEventId] = useState("");
   const [bridgeUser, setBridgeUser] = useState<AdminShellUser | null>(null);
   const [creating, setCreating] = useState(false);
+  const [inviteBanner, setInviteBanner] = useState(inviteEvent ?? null);
+  const [inviteDismissed, setInviteDismissed] = useState(false);
+  const [inviteFor, setInviteFor] = useState<AttendanceEvent | null>(null);
+
+  // Redeem the invite once per browser session (counts one use).
+  useEffect(() => {
+    if (!inviteCode) return;
+    const storageKey = `invite-redeemed-${inviteCode}`;
+    try {
+      if (sessionStorage.getItem(storageKey)) return;
+      sessionStorage.setItem(storageKey, "1");
+    } catch {
+      // storage unavailable — redeem anyway
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const response = await apiFetch("/api/invite/redeem", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ code: inviteCode }),
+        });
+        const payload = (await response.json().catch(() => ({}))) as {
+          event?: { id: string; title: string; venue: string; status: string };
+        };
+        if (!cancelled && response.ok && payload.event) {
+          setInviteBanner({ code: inviteCode, ...payload.event });
+        }
+      } catch {
+        // Banner from server lookup remains as fallback.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [inviteCode]);
   const [pendingStatusId, setPendingStatusId] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<AttendanceEvent | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -435,6 +477,35 @@ export function AttendanceShell({
               ))}
             </div>
 
+            {inviteBanner && !inviteDismissed && (
+              <div className="mb-6 flex flex-wrap items-center gap-3 border border-l-4 border-l-emerald-500 bg-card px-4 py-3">
+                <div className="min-w-0 flex-1">
+                  <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-emerald-700">
+                    Invited · {inviteBanner.code}
+                  </p>
+                  <p className="truncate text-sm font-semibold">
+                    {inviteBanner.title}
+                    <span className="font-normal text-muted-foreground">
+                      {" "}· {inviteBanner.venue}
+                      {inviteBanner.status ? ` · ${inviteBanner.status}` : ""}
+                    </span>
+                  </p>
+                </div>
+                <Button type="button" size="sm" onClick={() => setView("pass")}>
+                  Show my pass
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Dismiss invitation"
+                  onClick={() => setInviteDismissed(true)}
+                >
+                  <X size={16} />
+                </Button>
+              </div>
+            )}
+
             {notice && (
               <div
                 className="mb-6 flex items-start gap-3 rounded-none border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-900"
@@ -484,6 +555,7 @@ export function AttendanceShell({
                   }}
                   onDeleteRequest={setPendingDelete}
                   pendingStatusId={pendingStatusId}
+                  onInviteRequest={setInviteFor}
                 />
               )}
               {view === "operators" && <OperatorsView events={events} isAdmin={isAdmin} />}
@@ -545,7 +617,193 @@ export function AttendanceShell({
           </div>
         </Modal>
       )}
+
+      {inviteFor && (
+        <InviteModal
+          event={inviteFor}
+          onClose={() => setInviteFor(null)}
+          onNotice={setNotice}
+        />
+      )}
     </div>
+  );
+}
+
+type InviteRow = {
+  code: string;
+  uses: number;
+  revoked: boolean;
+  createdAt: string | null;
+};
+
+function InviteModal({
+  event,
+  onClose,
+  onNotice,
+}: {
+  event: AttendanceEvent;
+  onClose: () => void;
+  onNotice: (message: string) => void;
+}) {
+  const [invites, setInvites] = useState<InviteRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [generating, setGenerating] = useState(false);
+  const [fresh, setFresh] = useState<{ code: string; url: string } | null>(null);
+
+  const inviteUrl = (code: string) =>
+    typeof window !== "undefined" ? `${window.location.origin}/?invite=${code}` : `/?invite=${code}`;
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const response = await apiFetch(
+        `/api/admin/events/invites?eventId=${encodeURIComponent(event.id)}`,
+        { cache: "no-store" },
+      );
+      const payload = (await response.json().catch(() => ({}))) as {
+        invites?: InviteRow[];
+      };
+      if (response.ok && Array.isArray(payload.invites)) setInvites(payload.invites);
+    } catch {
+      // keep list empty; generation still works
+    } finally {
+      setLoading(false);
+    }
+  }, [event.id]);
+
+  useEffect(() => {
+    queueMicrotask(() => void load());
+  }, [load]);
+
+  async function copyText(text: string, label: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      onNotice(`${label} copied.`);
+    } catch {
+      onNotice(text);
+    }
+  }
+
+  async function generate() {
+    if (generating) return;
+    setGenerating(true);
+    try {
+      const response = await apiFetch("/api/admin/events/invites", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ eventId: event.id }),
+      });
+      const payload = (await response.json().catch(() => ({}))) as {
+        code?: string;
+        url?: string;
+        message?: string;
+      };
+      if (!response.ok || !payload.code) {
+        onNotice(payload.message ?? "Invite could not be generated.");
+        return;
+      }
+      const created = { code: payload.code, url: payload.url ?? inviteUrl(payload.code) };
+      setFresh(created);
+      setInvites((current) => [
+        { code: created.code, uses: 0, revoked: false, createdAt: new Date().toISOString() },
+        ...current,
+      ]);
+    } catch {
+      onNotice("Invite could not be generated. Check your connection.");
+    } finally {
+      setGenerating(false);
+    }
+  }
+
+  async function revoke(code: string) {
+    const response = await apiFetch(
+      `/api/admin/events/invites?code=${encodeURIComponent(code)}`,
+      { method: "DELETE" },
+    ).catch(() => null);
+    if (response?.ok) {
+      setInvites((current) =>
+        current.map((item) => (item.code === code ? { ...item, revoked: true } : item)),
+      );
+      onNotice(`Invite ${code} revoked.`);
+    } else {
+      onNotice("Invite could not be revoked.");
+    }
+  }
+
+  return (
+    <Modal title={`Invite · ${event.title}`} onClose={onClose}>
+      <div className="space-y-5">
+        <div>
+          <Button type="button" disabled={generating} onClick={() => void generate()}>
+            {generating ? <Spinner /> : null}
+            {generating ? "Generating…" : "Generate invite code + URL"}
+          </Button>
+        </div>
+
+        {fresh && (
+          <div className="flex flex-wrap items-center gap-4 border bg-muted/50 p-4">
+            <div className="bg-white p-2">
+              <QRCodeSVG value={fresh.url} size={104} bgColor="#ffffff" fgColor="#09090b" />
+            </div>
+            <div className="min-w-0 flex-1 space-y-2">
+              <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-muted-foreground">
+                Code · {fresh.code}
+              </p>
+              <p className="truncate text-xs">{fresh.url}</p>
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" size="sm" variant="outline" onClick={() => void copyText(fresh.code, "Code")}>
+                  Copy code
+                </Button>
+                <Button type="button" size="sm" variant="outline" onClick={() => void copyText(fresh.url, "Link")}>
+                  Copy link
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div>
+          <p className="text-xs font-bold uppercase tracking-[0.2em] text-muted-foreground">
+            Existing invites
+          </p>
+          {loading ? (
+            <div className="mt-3 space-y-2" role="status" aria-label="Loading invites">
+              <Skeleton className="h-9 w-full" />
+              <Skeleton className="h-9 w-full" />
+            </div>
+          ) : invites.length === 0 ? (
+            <p className="mt-2 text-sm text-muted-foreground">None yet.</p>
+          ) : (
+            <ul className="mt-2 divide-y border">
+              {invites.map((invite) => (
+                <li key={invite.code} className="flex items-center gap-3 px-3 py-2 text-sm">
+                  <span className="font-mono font-bold">{invite.code}</span>
+                  <span className="text-xs text-muted-foreground">
+                    {invite.revoked ? "Revoked" : `${invite.uses} use${invite.uses === 1 ? "" : "s"}`}
+                  </span>
+                  <span className="ml-auto flex gap-1">
+                    <Button type="button" size="sm" variant="ghost" onClick={() => void copyText(inviteUrl(invite.code), "Link")}>
+                      Copy link
+                    </Button>
+                    {!invite.revoked && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="text-destructive hover:text-destructive"
+                        onClick={() => void revoke(invite.code)}
+                      >
+                        Revoke
+                      </Button>
+                    )}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
+    </Modal>
   );
 }
 
@@ -646,6 +904,7 @@ function EventsView({
   onUseForCheckin,
   onDeleteRequest,
   pendingStatusId,
+  onInviteRequest,
 }: {
   events: AttendanceEvent[];
   search: string;
@@ -656,6 +915,7 @@ function EventsView({
   onUseForCheckin: (id: string) => void;
   onDeleteRequest: (event: AttendanceEvent) => void;
   pendingStatusId: string | null;
+  onInviteRequest: (event: AttendanceEvent) => void;
 }) {
   return (
     <>
@@ -733,6 +993,17 @@ function EventsView({
                   <option>PAUSED</option>
                   <option>CLOSED</option>
                 </select>
+                {canManage && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label={`Invite link for ${event.title}`}
+                    onClick={() => onInviteRequest(event)}
+                  >
+                    <LinkSimple size={17} />
+                  </Button>
+                )}
                 {canManage && (
                   <Button
                     type="button"

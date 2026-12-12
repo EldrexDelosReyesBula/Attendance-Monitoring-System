@@ -1,11 +1,10 @@
 import { connection, NextRequest, NextResponse } from "next/server";
 
+import { pushDashboardMetrics } from "@/lib/server/dashboard-metrics";
 import { getFirebaseAdmin } from "@/lib/server/firebase-admin";
 import { bearerToken, errorResponse } from "@/lib/server/http";
 import {
   declareDataCollection,
-  pushAnalytics,
-  pushHealth,
   registerCardShellCard,
   resolveAppContext,
   type IntegrationResult,
@@ -20,33 +19,6 @@ function toStep(name: string, result: IntegrationResult): Step {
   if (typeof data?.message === "string") detail = data.message;
   else if (typeof data?.error === "string") detail = data.error;
   return { name, ok: result.ok, status: result.status, detail };
-}
-
-async function aggregateMetrics() {
-  const { firestore } = getFirebaseAdmin();
-  const [eventsSnap, totalAttendance, todayStart] = await Promise.all([
-    firestore.collection("events").get(),
-    firestore.collectionGroup("attendance").count().get(),
-    Promise.resolve(new Date().toISOString().slice(0, 10)),
-  ]);
-  let today = 0;
-  try {
-    const todaySnap = await firestore
-      .collectionGroup("attendance")
-      .where("checkedInAt", ">=", todayStart)
-      .count()
-      .get();
-    today = todaySnap.data().count;
-  } catch {
-    today = 0;
-  }
-  const open = eventsSnap.docs.filter((d) => d.get("status") === "OPEN").length;
-  return [
-    { key: "events_total", label: "Total events", value: eventsSnap.size, type: "number" },
-    { key: "events_open", label: "Open events", value: open, type: "number" },
-    { key: "checkins_total", label: "Check-ins recorded", value: totalAttendance.data().count, type: "number" },
-    { key: "checkins_today", label: "Check-ins today", value: today, type: "number" },
-  ];
 }
 
 /**
@@ -86,22 +58,15 @@ export async function POST(request: NextRequest) {
     steps.push(toStep("declare_data_collection", await declareDataCollection()));
     steps.push(toStep("register_cardshell_card", await registerCardShellCard()));
 
-    const metrics = await aggregateMetrics().catch(() => null);
-    if (metrics) {
-      steps.push(toStep("push_analytics", await pushAnalytics(metrics)));
+    const { firestore } = getFirebaseAdmin();
+    const pushed = await pushDashboardMetrics(firestore).catch(() => null);
+    if (pushed) {
+      steps.push(toStep("push_analytics", pushed.analytics));
+      steps.push(toStep("push_health", pushed.health));
     } else {
       steps.push({ name: "push_analytics", ok: false, status: 503, detail: "Firestore aggregation unavailable" });
+      steps.push({ name: "push_health", ok: false, status: 503, detail: "Firestore aggregation unavailable" });
     }
-
-    steps.push(
-      toStep(
-        "push_health",
-        await pushHealth("online", {
-          attendance: "operational",
-          firestore: "operational",
-        }),
-      ),
-    );
 
     return NextResponse.json({ ok: steps.every((s) => s.ok), steps });
   } catch (error) {

@@ -12,29 +12,31 @@ export const ICS_LOGO_URL =
   "https://eldrex.neocities.org/logo/inventory/logo-2.jpg";
 
 export type EventTicketProps = {
-  /** Event title shown on the front label line. */
   title: string;
-  /** Holder display name (big print on the front). */
   holderName: string;
-  /** Member number / secondary identifier. */
   memberNumber?: string;
-  /** Extra meta line (venue, course, status…). */
   meta?: string;
-  /** Real QR payload (member's signed OnePass qr_payload). Shown on the back face. */
   qrValue?: string;
   admitted?: boolean;
   className?: string;
 };
 
+const TICKET_ASPECT = 741 / 425;
+const FLIP_THRESHOLD_PX = 56;
+
 /**
- * ICS holographic ticket — Flourish "Admit One" 3D foil ticket
- * (WebGL dithered foil + pointer tilt/glare) branded for ICS/OnePass:
- * crimson foil texture, ICS logo on the front face.
+ * ICS holographic ticket — Flourish "Admit One" 3D foil front with a
+ * branded, scannable QR back face.
  *
- * Back-to-back interactivity: click "Flip ticket" (or the ticket) to
- * rotate 180° — the back face carries the scannable QR. Front stays
- * tilt-interactive on hover. The QR is generated live from the real
- * payload prop; no mock codes.
+ * Interaction (satisfying, gesture-first):
+ * - Hover (fine pointer): the foil tilts with pointer glare.
+ * - Click/tap ticket or Flip button: spring 180° flip
+ *   (cubic-bezier overshoot, slight squash mid-flip via shadow/scale).
+ * - Drag horizontally: the ticket follows your finger in 3D and either
+ *   completes the flip past the threshold or springs back.
+ * Both faces share ONE measured box (front = back = width × width/aspect),
+ * so nothing stretches between sides. Falls back to a CSS foil ticket
+ * when WebGL2 is unavailable.
  */
 export function EventTicket({
   title,
@@ -45,9 +47,12 @@ export function EventTicket({
   admitted = true,
   className,
 }: EventTicketProps) {
-  const containerRef = useRef<HTMLDivElement>(null);
+  const boxRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(640);
   const [flipped, setFlipped] = useState(false);
+  const [dragAngle, setDragAngle] = useState<number | null>(null);
+  const dragRef = useRef<{ startX: number; moved: boolean } | null>(null);
+
   const webglOk = useSyncExternalStore(
     () => () => {},
     () => {
@@ -61,47 +66,94 @@ export function EventTicket({
   );
 
   useEffect(() => {
-    const el = containerRef.current;
+    const el = boxRef.current;
     if (!el) return;
     const measure = () => {
-      const w = Math.floor(el.getBoundingClientRect().width);
+      const w = Math.floor(el.parentElement?.getBoundingClientRect().width ?? 0);
       if (w > 0) setWidth(Math.min(w, 741));
     };
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
-    observer.observe(el);
+    if (el.parentElement) observer.observe(el.parentElement);
     return () => observer.disconnect();
   }, []);
 
-  const height = width / (741 / 425);
+  const height = width / TICKET_ASPECT;
+  const qrSize = Math.round(Math.min(Math.max(width * 0.34, 96), 168));
+  const baseAngle = flipped ? 180 : 0;
+  const rotation = baseAngle + (dragAngle ?? 0);
+
+  function onPointerDown(e: React.PointerEvent<HTMLDivElement>) {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    dragRef.current = { startX: e.clientX, moved: false };
+    (e.currentTarget as HTMLDivElement).setPointerCapture?.(e.pointerId);
+  }
+
+  function onPointerMove(e: React.PointerEvent<HTMLDivElement>) {
+    const drag = dragRef.current;
+    if (!drag) return;
+    const dx = e.clientX - drag.startX;
+    if (Math.abs(dx) > 8) drag.moved = true;
+    if (!drag.moved) return;
+    const angle = Math.max(-42, Math.min(42, (dx / Math.max(width, 1)) * 90));
+    setDragAngle(angle);
+  }
+
+  function endDrag(e: React.PointerEvent<HTMLDivElement>) {
+    const drag = dragRef.current;
+    dragRef.current = null;
+    if (!drag) return;
+    const dx = e.clientX - drag.startX;
+    setDragAngle(null);
+    if (!drag.moved) return; // plain click handled by onClick
+    if (Math.abs(dx) >= FLIP_THRESHOLD_PX) {
+      // Dragging left advances to the back; dragging right returns to front.
+      setFlipped(dx < 0 ? true : false);
+    }
+  }
 
   return (
-    <div ref={containerRef} className={cn("w-full", className)}>
+    <div className={cn("w-full", className)}>
       <div
+        ref={boxRef}
         role="button"
         tabIndex={0}
         aria-label={flipped ? "Show ticket front" : "Show ticket back with QR code"}
         aria-pressed={flipped}
-        onClick={() => setFlipped((v) => !v)}
+        onClick={() => {
+          if (dragRef.current?.moved) return;
+          setFlipped((v) => !v);
+        }}
         onKeyDown={(e) => {
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
             setFlipped((v) => !v);
           }
         }}
-        className="relative cursor-pointer"
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
+        className="relative mx-auto w-full max-w-[741px] cursor-pointer touch-pan-y select-none"
         style={{ height, perspective: "1400px" }}
       >
         <div
-          className="relative h-full w-full transition-transform duration-700 ease-[cubic-bezier(0.22,1,0.36,1)]"
+          className="absolute inset-0 will-change-transform"
           style={{
             transformStyle: "preserve-3d",
-            transform: flipped ? "rotateY(180deg)" : "rotateY(0deg)",
+            transform: `rotateY(${rotation}deg)`,
+            transition:
+              dragAngle === null
+                ? "transform 680ms cubic-bezier(0.34, 1.35, 0.5, 1)"
+                : "none",
           }}
         >
-          {/* FRONT — 3D holographic foil ticket (CSS fallback without WebGL2) */}
-          <div className="[backface-visibility:hidden]">
+          {/* FRONT — 3D holographic foil */}
+          <div
+            className="absolute inset-0 [backface-visibility:hidden]"
+            style={{ transformStyle: "preserve-3d" }}
+          >
             {webglOk ? (
               <AdmitOneTicket
                 width={width}
@@ -114,10 +166,7 @@ export function EventTicket({
                 logoSrc={ICS_LOGO_URL}
               />
             ) : (
-              <div
-                className="holo-ticket flex items-center gap-4 border border-white/15 p-6 text-neutral-50"
-                style={{ height }}
-              >
+              <div className="holo-ticket flex h-full items-center gap-4 border border-white/15 p-6 text-neutral-50">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img src={ICS_LOGO_URL} alt="ICS Attendance" className="size-14 border border-white/25 object-cover" />
                 <div>
@@ -134,47 +183,40 @@ export function EventTicket({
             )}
           </div>
 
-          {/* BACK — details + scannable QR */}
+          {/* BACK — centered QR presentation (same box as the front) */}
           <div
-            className="holo-ticket absolute inset-0 flex overflow-hidden border border-white/15 text-neutral-50 [backface-visibility:hidden]"
-            style={{ transform: "rotateY(180deg)" }}
+            className="holo-ticket absolute inset-0 flex items-center justify-center gap-5 border border-white/15 text-neutral-50 [backface-visibility:hidden] sm:gap-8"
+            style={{ transform: "rotateY(180deg)", transformStyle: "preserve-3d" }}
+            aria-hidden={!flipped}
           >
-            <div className="flex flex-1 flex-col justify-between p-5 sm:p-6">
-              <div>
-                <p className="text-[10px] font-bold uppercase tracking-[0.25em] text-red-300">
-                    ICS · OnePass Digital Pass
-                </p>
-                <p className="mt-4 text-lg font-bold leading-tight">{holderName}</p>
-                <p className="mt-1 text-xs uppercase tracking-widest text-neutral-400">
-                  {title}
-                </p>
-              </div>
-              <dl className="space-y-2 text-sm">
-                {memberNumber && (
-                  <div className="flex gap-3">
-                    <dt className="text-[10px] uppercase tracking-[0.2em] text-neutral-400">Member</dt>
-                    <dd className="font-mono text-xs">{memberNumber}</dd>
-                  </div>
-                )}
-                <div className="flex gap-3">
-                  <dt className="text-[10px] uppercase tracking-[0.2em] text-neutral-400">Status</dt>
-                  <dd className="text-xs font-bold uppercase tracking-widest">
-                    {admitted ? "Verified member" : "Check eligibility"}
-                  </dd>
-                </div>
-              </dl>
+            <div className="min-w-0 text-left">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={ICS_LOGO_URL} alt="" className="mb-3 size-9 border border-white/25 object-cover" />
+              <p className="text-[10px] font-bold uppercase tracking-[0.25em] text-red-300">
+                ICS · OnePass Pass
+              </p>
+              <p className="mt-2 truncate text-lg font-bold leading-tight sm:text-xl">{holderName}</p>
+              {memberNumber && (
+                <p className="mt-1 font-mono text-xs text-neutral-400">{memberNumber}</p>
+              )}
+              <p className="mt-3 text-[10px] font-bold uppercase tracking-[0.2em] text-emerald-300">
+                {admitted ? "Verified member" : "Check eligibility"}
+              </p>
             </div>
-            <div className="flex w-40 shrink-0 flex-col items-center justify-center gap-2 border-l border-dashed border-white/25 bg-white/[.04] p-4 sm:w-48">
+            <div className="shrink-0 text-center">
               {qrValue ? (
-                <div className="bg-white p-2">
-                  <QRCodeSVG value={qrValue} size={132} bgColor="#ffffff" fgColor="#09090b" />
+                <div className="bg-white p-2 shadow-[0_10px_30px_rgba(0,0,0,0.45)]">
+                  <QRCodeSVG value={qrValue} size={qrSize} bgColor="#ffffff" fgColor="#09090b" />
                 </div>
               ) : (
-                <div className="grid size-32 place-items-center border border-dashed border-white/30 text-neutral-500">
+                <div
+                  className="grid place-items-center border border-dashed border-white/30 text-neutral-500"
+                  style={{ width: qrSize + 16, height: qrSize + 16 }}
+                >
                   <QrCode size={36} />
                 </div>
               )}
-              <p className="text-center text-[10px] uppercase tracking-[0.2em] text-neutral-400">
+              <p className="mt-2 text-[10px] uppercase tracking-[0.2em] text-neutral-400">
                 {qrValue ? "Scan at the gate" : "QR unavailable"}
               </p>
             </div>
@@ -182,9 +224,9 @@ export function EventTicket({
         </div>
       </div>
 
-      <div className="mt-3 flex items-center justify-between">
-        <p className="text-[11px] uppercase tracking-[0.2em] text-current opacity-60">
-          {flipped ? "Back — present this side" : "Front — hover to tilt"}
+      <div className="mx-auto flex w-full max-w-[741px] items-center justify-between pt-3">
+        <p className="text-[11px] uppercase tracking-[0.2em] opacity-60">
+          {flipped ? "Back — present this side" : "Drag or tap to flip"}
         </p>
         <Button
           type="button"

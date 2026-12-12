@@ -275,6 +275,7 @@ export async function pushAnalytics(metrics: unknown[]): Promise<IntegrationResu
 export async function pushHealth(
   status: "online" | "degraded" | "offline",
   services: Record<string, string>,
+  latencyMs?: number,
 ): Promise<IntegrationResult> {
   const numericId = await numericAppId();
   if (!numericId) return { ok: false, status: 503, data: { error: "integration_not_configured" } };
@@ -282,6 +283,7 @@ export async function pushHealth(
     app_id: numericId,
     status,
     services,
+    ...(latencyMs !== undefined ? { latency_ms: latencyMs } : {}),
   });
 }
 
