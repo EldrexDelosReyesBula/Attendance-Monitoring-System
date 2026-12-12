@@ -91,7 +91,18 @@ export async function GET(request: NextRequest) {
       }
     }
 
+    let configuredRedirectOrigin: string | null = null;
+    try {
+      const raw = process.env.ONEPASS_REDIRECT_URI?.trim();
+      configuredRedirectOrigin = raw ? new URL(raw).origin : null;
+    } catch {
+      configuredRedirectOrigin = "unparseable";
+    }
+
     body.probe = {
+      requestHost: request.headers.get("host"),
+      forwardedHost: request.headers.get("x-forwarded-host"),
+      configuredRedirectOrigin,
       appResolved: Boolean(context),
       appNumericIdResolved: Boolean(context?.numericId),
       appMode: context?.mode ?? null,
