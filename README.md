@@ -234,7 +234,11 @@ only after administrator approval — submit them early.
 
 `onepass.config.json` in this repo root is the declarative manifest
 (modes, audiences admin/member/toolOperator, navigation, permissions,
-analytics, CardShell) matching the settings above.
+`operator_roles` — the declared Gate Scanner role: `scan` +
+`manage_checkins`, analytics, CardShell) matching the settings above.
+Mirror `operator_roles` in the Developer Console tool manifest; without
+that declaration OnePass shows “No declared roles” in Tool Operators and
+admins must type a role name manually.
 
 ## Check-in enforcement
 

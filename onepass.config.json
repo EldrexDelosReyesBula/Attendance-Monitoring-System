@@ -10,6 +10,14 @@
       "destinations": ["Overview", "Events", "Operators", "Check-in", "My Pass", "Settings"]
     },
     "permissions": ["scan", "manage_checkins"],
+    "operator_roles": [
+      {
+        "role_slug": "gate_scanner",
+        "role_name": "Gate Scanner",
+        "description": "Scan member QR codes at event gates and manage event check-ins.",
+        "permissions": ["scan", "manage_checkins"]
+      }
+    ],
     "analytics": { "enabled": true, "endpoint": "/api/v1/admin/analytics/push" },
     "cardShell": {
       "enabled": true,
