@@ -235,3 +235,11 @@ only after administrator approval — submit them early.
 `onepass.config.json` in this repo root is the declarative manifest
 (modes, audiences admin/member/toolOperator, navigation, permissions,
 analytics, CardShell) matching the settings above.
+
+## Check-in enforcement
+
+- `POST /api/checkin` is the operator QR path. It verifies the QR with OnePass before writing attendance.
+- `POST /api/admin/events/checkin-link` creates a signed, short-lived self-check-in token for an open event with `URL_SELF_CHECKIN` enabled. The HMAC secret is server-only.
+- `POST /api/checkin/self` requires the signed-in member's OnePass token and enforces event status, registration, duplicate protection, and strict/advisory geofence policy. Raw coordinates are never stored.
+- `POST /api/admin/checkin` records a manual admin check-in only when `MANUAL_ADMIN` is enabled and stores the reason in an event audit subcollection.
+- `GET /api/admin/events/export?eventId=...&format=csv` downloads a protected CSV attendance export. It never exposes private member profile fields.
