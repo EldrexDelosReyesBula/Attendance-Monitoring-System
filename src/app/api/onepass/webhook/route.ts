@@ -15,11 +15,11 @@ import { verifyOnePassSignature } from "@/lib/server/onepass-signature";
  * Configure: Webhook URL https://<domain>/api/onepass/webhook in the
  * Developer Console, with events enabled.
  *
- * Signature (docs/developers/webhooks.md): header
- * `X-OnePass-Signature: t=<unix>,v1=<hex>` where hex is
+ * Signature: `X-OnePass-Signature: sha256=<hex>` where hex is
  * HMAC-SHA256(`${timestamp}.${rawBody}`) keyed with the client secret,
- * tolerance ±300s. The legacy `sha256=<hex>` over the raw body is also
- * accepted for older deliveries/replays during migration.
+ * timestamp in `X-OnePass-Timestamp`, tolerance ±300s. The combined
+ * `t=<unix>,v1=<hex>` form and legacy raw-body `sha256=<hex>` are also
+ * accepted (see the verifyOnePassSignature helper).
  *
  * Events handled:
  * - user.deleted / *deletion*  → delete this app's attendance records for
@@ -33,7 +33,11 @@ import { verifyOnePassSignature } from "@/lib/server/onepass-signature";
  */
 
 function verifySignature(request: NextRequest, rawBody: string): boolean {
-  return verifyOnePassSignature(request.headers.get("x-onepass-signature"), rawBody);
+  return verifyOnePassSignature(
+    request.headers.get("x-onepass-signature"),
+    rawBody,
+    request.headers.get("x-onepass-timestamp"),
+  );
 }
 
 function collectUserIds(value: unknown, found: string[], depth = 0): void {

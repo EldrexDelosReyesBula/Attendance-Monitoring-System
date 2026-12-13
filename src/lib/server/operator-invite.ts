@@ -27,7 +27,7 @@ export async function handleMintInvitation(request: NextRequest) {
       throw configError("OnePass client secret is not configured");
     }
     const rawBody = await request.text();
-    if (!verifyOnePassSignature(request.headers.get("x-onepass-signature"), rawBody)) {
+    if (!verifyOnePassSignature(request.headers.get("x-onepass-signature"), rawBody, request.headers.get("x-onepass-timestamp"))) {
       return NextResponse.json(
         { error: "invalid_signature", message: "Signature verification failed" },
         { status: 401 },
