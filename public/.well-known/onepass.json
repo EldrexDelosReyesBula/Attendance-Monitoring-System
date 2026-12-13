@@ -1,0 +1,31 @@
+{
+  "app_name": "Attendance Monitoring System",
+  "notification_categories": [
+    {
+      "key": "attendance",
+      "title": "Attendance Updates",
+      "description": "Check-in confirmations and event attendance notices for ICS events you registered for or checked in to.",
+      "brand_color": "#8c1d27",
+      "default": true
+    }
+  ],
+  "tool_operator_permissions": [
+    {
+      "key": "scan",
+      "label": "Scan QR codes",
+      "description": "Scan verified member QR codes at event gates to record attendance."
+    },
+    {
+      "key": "manage_checkins",
+      "label": "Manage check-ins",
+      "description": "View and manage check-in records for assigned events."
+    }
+  ],
+  "tool_operator_roles": [
+    {
+      "role_slug": "gate_scanner",
+      "role_name": "Gate Scanner",
+      "permissions": ["scan", "manage_checkins"]
+    }
+  ]
+}
