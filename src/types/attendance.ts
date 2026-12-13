@@ -42,6 +42,9 @@ export type AttendanceEvent = {
     enabled: boolean;
     zoneId?: string;
     mode: "STRICT" | "ADVISORY";
+    latitude?: number;
+    longitude?: number;
+    radiusMeters?: number;
   };
   createdByAdminId: string;
   createdAt: string;

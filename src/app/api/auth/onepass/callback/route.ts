@@ -5,6 +5,7 @@ import {
   ACCESS_TOKEN_COOKIE,
   clearCookie,
   OAUTH_RETURN_TO_COOKIE,
+  OAUTH_SILENT_COOKIE,
   OAUTH_STATE_COOKIE,
   oauthConfig,
   PKCE_VERIFIER_COOKIE,
@@ -14,14 +15,41 @@ import {
   REFRESH_TOKEN_COOKIE_MAX_AGE,
   sanitizeReturnTo,
   sessionCookieOptions,
+  SILENT_BLOCK_COOKIE,
 } from "@/lib/server/oauth";
+
+const ONE_TIME_COOKIES = [
+  OAUTH_STATE_COOKIE,
+  PKCE_VERIFIER_COOKIE,
+  OAUTH_RETURN_TO_COOKIE,
+  OAUTH_SILENT_COOKIE,
+];
 
 function redirectWithError(request: NextRequest, code: string) {
   const response = NextResponse.redirect(
     new URL(`/?auth_error=${encodeURIComponent(code)}`, request.url),
   );
   // Expire the one-time OAuth cookies on every callback outcome.
-  for (const name of [OAUTH_STATE_COOKIE, PKCE_VERIFIER_COOKIE, OAUTH_RETURN_TO_COOKIE]) {
+  for (const name of ONE_TIME_COOKIES) {
+    clearCookie(response, name);
+  }
+  return response;
+}
+
+/**
+ * Silent-SSO miss: a `prompt=none` attempt with no live OnePass session
+ * (or no consent yet) is an expected outcome, not an error. Land cleanly
+ * on the original return target with `?silent=failed` so the landing
+ * page blocks further automatic attempts in this tab — no banner, no
+ * redirect loop.
+ */
+function redirectSilentMiss(request: NextRequest) {
+  const target =
+    sanitizeReturnTo(request.cookies.get(OAUTH_RETURN_TO_COOKIE)?.value) ?? "/";
+  const url = new URL(target, request.url);
+  url.searchParams.set("silent", "failed");
+  const response = NextResponse.redirect(url);
+  for (const name of ONE_TIME_COOKIES) {
     clearCookie(response, name);
   }
   return response;
@@ -33,6 +61,13 @@ export async function GET(request: NextRequest) {
     const searchParams = request.nextUrl.searchParams;
     const providerError = searchParams.get("error");
     if (providerError) {
+      if (
+        (providerError === "login_required" ||
+          providerError === "consent_required") &&
+        request.cookies.get(OAUTH_SILENT_COOKIE)?.value === "1"
+      ) {
+        return redirectSilentMiss(request);
+      }
       // e.g. access_denied when the student declines consent.
       const safeCode = /^[a-z_]{3,40}$/.test(providerError)
         ? providerError
@@ -102,9 +137,12 @@ export async function GET(request: NextRequest) {
     const returnTo =
       sanitizeReturnTo(request.cookies.get(OAUTH_RETURN_TO_COOKIE)?.value) ?? "/";
     const response = NextResponse.redirect(new URL(returnTo, request.url));
-    for (const name of [OAUTH_STATE_COOKIE, PKCE_VERIFIER_COOKIE, OAUTH_RETURN_TO_COOKIE]) {
+    for (const name of ONE_TIME_COOKIES) {
       clearCookie(response, name);
     }
+    // A successful sign-in (explicit or silent) re-arms silent SSO:
+    // drop any sign-out suppression from an earlier session.
+    clearCookie(response, SILENT_BLOCK_COOKIE);
     response.cookies.set(
       ACCESS_TOKEN_COOKIE,
       tokens.access_token,

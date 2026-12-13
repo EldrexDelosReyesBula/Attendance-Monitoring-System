@@ -5,7 +5,25 @@ import { getOnePassIssuer } from "@/lib/server/onepass-auth";
 import {
   ACCESS_TOKEN_COOKIE,
   clearSessionCookies,
+  sessionCookieOptions,
+  SILENT_BLOCK_COOKIE,
+  SILENT_BLOCK_COOKIE_MAX_AGE,
 } from "@/lib/server/oauth";
+
+/**
+ * After clearing the session, block automatic silent SSO until the next
+ * explicit sign-in (the callback clears this on success). Without it,
+ * `prompt=none` on the landing page would immediately sign a user who
+ * just signed out straight back in.
+ */
+function blockSilentSso(response: NextResponse) {
+  response.cookies.set(
+    SILENT_BLOCK_COOKIE,
+    "1",
+    sessionCookieOptions(SILENT_BLOCK_COOKIE_MAX_AGE),
+  );
+  return response;
+}
 
 /** Best-effort token revocation at OnePass, then clear local cookies. */
 async function revokeAccessToken(accessToken: string | undefined) {
@@ -39,7 +57,7 @@ export async function GET(request: NextRequest) {
   await revokeAccessToken(accessToken);
   const response = NextResponse.redirect(new URL("/", request.url));
   clearSessionCookies(response);
-  return response;
+  return blockSilentSso(response);
 }
 
 export async function POST(request: NextRequest) {
@@ -47,5 +65,5 @@ export async function POST(request: NextRequest) {
   await revokeAccessToken(accessToken);
   const response = NextResponse.json({ ok: true });
   clearSessionCookies(response);
-  return response;
+  return blockSilentSso(response);
 }

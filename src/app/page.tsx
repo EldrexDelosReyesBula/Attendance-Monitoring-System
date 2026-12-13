@@ -9,6 +9,7 @@ import { AttendanceShell } from "@/components/attendance-shell";
 import { EventTicket } from "@/components/event-ticket";
 import { OnePassButton } from "@/components/onepass-button";
 import { PhysicsFooter } from "@/components/physics-footer";
+import { SilentSsoInit } from "@/components/silent-sso-init";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -17,6 +18,7 @@ import { normalizeInviteCode } from "@/lib/server/invites";
 import {
   ACCESS_TOKEN_COOKIE,
   REFRESH_TOKEN_COOKIE,
+  SILENT_BLOCK_COOKIE,
 } from "@/lib/server/oauth";
 
 export type InviteEventSummary = {
@@ -86,6 +88,9 @@ async function SessionAwareHome({
     registered_redirect_uris?: string | string[];
     view?: string | string[];
     invite?: string | string[];
+    checkin?: string | string[];
+    token?: string | string[];
+    silent?: string | string[];
   }>;
 }) {
   const params = await searchParams;
@@ -101,9 +106,18 @@ async function SessionAwareHome({
   const inviteEvent = await lookupInvite(
     Array.isArray(params.invite) ? params.invite[0] : params.invite,
   );
+  const selfCheckinEventId = Array.isArray(params.checkin) ? params.checkin[0] : params.checkin;
+  const selfCheckinToken = Array.isArray(params.token) ? params.token[0] : params.token;
 
   const jar = await cookies();
   const refreshToken = jar.get(REFRESH_TOKEN_COOKIE)?.value;
+  // Silent-SSO landing state: `?silent=failed` = prompt=none found no
+  // OnePass session (block further attempts this tab); the blocked cookie
+  // = explicit sign-out (never auto re-sign-in).
+  const silentFailed =
+    (Array.isArray(params.silent) ? params.silent[0] : params.silent) ===
+    "failed";
+  const silentBlocked = Boolean(jar.get(SILENT_BLOCK_COOKIE)?.value);
   const resolution = await tryResolveSessionDetailed(
     jar.get(ACCESS_TOKEN_COOKIE)?.value,
   );
@@ -125,6 +139,8 @@ async function SessionAwareHome({
         }
         inviteCode={inviteEvent?.code}
         inviteEvent={inviteEvent}
+        selfCheckinEventId={selfCheckinEventId}
+        selfCheckinToken={selfCheckinToken}
         email={typeof claims.email === "string" ? claims.email : undefined}
         studentId={
           typeof claims.student_id === "string" ? claims.student_id : undefined
@@ -176,6 +192,10 @@ async function SessionAwareHome({
       expectedRedirectUri={expectedRedirectUri}
       registeredRedirectUris={registeredRedirectUris}
       inviteEvent={inviteEvent}
+      selfCheckinEventId={selfCheckinEventId}
+      selfCheckinToken={selfCheckinToken}
+      silentFailed={silentFailed}
+      silentBlocked={silentBlocked}
     />
   );
 }
@@ -212,11 +232,19 @@ function LandingPage({
   expectedRedirectUri,
   registeredRedirectUris,
   inviteEvent,
+  selfCheckinEventId,
+  selfCheckinToken,
+  silentFailed = false,
+  silentBlocked = false,
 }: {
   authError?: string;
   expectedRedirectUri?: string;
   registeredRedirectUris?: string;
   inviteEvent?: InviteEventSummary;
+  selfCheckinEventId?: string;
+  selfCheckinToken?: string;
+  silentFailed?: boolean;
+  silentBlocked?: boolean;
 }) {
   const baseMessage = authError
     ? (AUTH_ERROR_MESSAGES[authError] ??
@@ -229,6 +257,9 @@ function LandingPage({
       : "";
   const errorMessage = baseMessage ? baseMessage + redirectHint : undefined;
   const isUnavailable = authError === "onepass_unavailable";
+  const selfCheckinReturnTo = selfCheckinEventId && selfCheckinToken
+    ? `/?checkin=${encodeURIComponent(selfCheckinEventId)}&token=${encodeURIComponent(selfCheckinToken)}`
+    : null;
 
   const jsonLd = {
     "@context": "https://schema.org",
@@ -256,6 +287,19 @@ function LandingPage({
         dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
       />
       <AdminShellInit />
+      {/* Silent SSO: reuse a live OnePass session with no picker. Skipped
+          after sign-out (cookie) and whenever an auth error is showing;
+          a miss lands back here with ?silent=failed and blocks retries. */}
+      {!errorMessage && !silentBlocked && (
+        <SilentSsoInit
+          silentFailed={silentFailed}
+          returnTo={
+            inviteEvent
+              ? `/?invite=${inviteEvent.code}`
+              : (selfCheckinReturnTo ?? undefined)
+          }
+        />
+      )}
       <header className="border-b border-white/10">
         <div className="mx-auto flex max-w-5xl items-center justify-between gap-3 px-4 py-4 sm:px-6">
           <div className="flex min-w-0 items-center gap-3">
@@ -321,6 +365,20 @@ function LandingPage({
                 href={`/api/auth/onepass/start?returnTo=${encodeURIComponent(`/?invite=${inviteEvent.code}`)}`}
                 label="Sign in to view my pass"
               />
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {selfCheckinReturnTo && (
+        <div className="mx-auto max-w-5xl px-4 pt-8 sm:px-6">
+          <Card className="border-l-4 border-l-red-500 bg-neutral-900 text-neutral-50">
+            <CardContent className="flex flex-wrap items-center gap-4 p-5">
+              <div className="min-w-0 flex-1">
+                <p className="text-[10px] font-bold uppercase tracking-[0.25em] text-red-300">Event self check-in</p>
+                <p className="mt-1 text-sm text-neutral-300">Sign in with OnePass to verify your identity and record your attendance.</p>
+              </div>
+              <OnePassButton href={`/api/auth/onepass/start?returnTo=${encodeURIComponent(selfCheckinReturnTo)}`} label="Sign in to check in" />
             </CardContent>
           </Card>
         </div>
@@ -417,7 +475,7 @@ function LandingPage({
 export default function Home({
   searchParams,
 }: {
-  searchParams: Promise<{ auth_error?: string | string[] }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   return (
     <Suspense fallback={<LoadingShell />}>

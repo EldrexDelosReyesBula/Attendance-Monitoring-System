@@ -6,6 +6,7 @@ import {
   CalendarBlank,
   CheckCircle,
   CircleNotch,
+  Clock,
   ClipboardText,
   DotsThree,
   Gear,
@@ -215,6 +216,8 @@ export function AttendanceShell({
   inviteEvent,
   email,
   studentId,
+  selfCheckinEventId,
+  selfCheckinToken,
 }: {
   isAdmin: boolean;
   userLabel?: string;
@@ -227,6 +230,8 @@ export function AttendanceShell({
   inviteEvent?: { code: string; title: string; venue: string; status: string };
   email?: string;
   studentId?: string;
+  selfCheckinEventId?: string;
+  selfCheckinToken?: string;
 }) {
   const [view, setView] = useState<View>(initialView ?? "overview");
   const [events, setEvents] = useState<AttendanceEvent[]>([]);
@@ -739,6 +744,10 @@ export function AttendanceShell({
 
             {!(loading && events.length === 0) && (
             <div key={activeView} className="animate-fade">
+              {selfCheckinEventId && selfCheckinToken ? (
+                <SelfCheckInView eventId={selfCheckinEventId} token={selfCheckinToken} onNotice={setNotice} />
+              ) : (
+              <>
               {activeView === "overview" && (
                 <Overview
                   events={events}
@@ -813,6 +822,8 @@ export function AttendanceShell({
                   roleLabel={roleLabel}
                   onOpenPass={() => setView("pass")}
                 />
+              )}
+              </>
               )}
             </div>
             )}
@@ -1962,6 +1973,11 @@ function CheckInView({
   onCheckedIn?: () => void;
 }) {
   const [manualPayload, setManualPayload] = useState("");
+  const [manualMemberId, setManualMemberId] = useState("");
+  const [manualReason, setManualReason] = useState("");
+  const [manualBusy, setManualBusy] = useState(false);
+  const [selfLink, setSelfLink] = useState("");
+  const [selfLinkBusy, setSelfLinkBusy] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [accessResult, setAccessResult] = useState<{
     eventId: string;
@@ -2080,6 +2096,36 @@ function CheckInView({
         ? `Check-in accepted${payload.displayName ? ` — ${payload.displayName}` : ""}${payload.verificationRef ? ` · ${payload.verificationRef}` : ""}.`
         : payload.message ?? "Check-in was rejected.",
     );
+  }
+
+  async function submitManualCheckIn(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selectedEventId || manualBusy) return;
+    setManualBusy(true);
+    try {
+      const response = await apiFetch("/api/admin/checkin", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ eventId: selectedEventId, memberId: manualMemberId.trim(), reason: manualReason.trim() }),
+      });
+      const payload = (await response.json().catch(() => ({}))) as { message?: string };
+      onNotice(response.ok ? "Manual check-in recorded and audited." : payload.message ?? "Manual check-in was rejected.");
+      if (response.ok) { setManualMemberId(""); setManualReason(""); onCheckedIn?.(); }
+    } catch { onNotice("Manual check-in failed. Check your connection and try again."); }
+    finally { setManualBusy(false); }
+  }
+
+  async function generateSelfLink() {
+    if (!selectedEventId || selfLinkBusy) return;
+    setSelfLinkBusy(true);
+    try {
+      const response = await apiFetch("/api/admin/events/checkin-link", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ eventId: selectedEventId }) });
+      const payload = (await response.json().catch(() => ({}))) as { token?: string; message?: string };
+      if (!response.ok || !payload.token) { onNotice(payload.message ?? "A self check-in link could not be created."); return; }
+      setSelfLink(`${window.location.origin}/?checkin=${encodeURIComponent(selectedEventId)}&token=${encodeURIComponent(payload.token)}`);
+      onNotice("Self check-in link created. It expires in 15 minutes.");
+    } catch { onNotice("A self check-in link could not be created. Check your connection and try again."); }
+    finally { setSelfLinkBusy(false); }
   }
 
   async function startScanner() {
@@ -2286,11 +2332,79 @@ function CheckInView({
                 </Button>
               </div>
             </form>
+
+            {isAdmin && (
+              <div className="mx-auto mt-6 grid w-full max-w-xl gap-5 border-t pt-5 lg:grid-cols-2">
+                <form className="space-y-2" onSubmit={(event) => void submitManualCheckIn(event)}>
+                  <p className="text-sm font-semibold">Manual admin check-in</p>
+                  <p className="text-xs text-muted-foreground">Use only when the member cannot present a QR. The reason and administrator identity are audited.</p>
+                  <Label htmlFor="manual-member-id">OnePass member ID</Label>
+                  <Input id="manual-member-id" value={manualMemberId} onChange={(event) => setManualMemberId(event.target.value)} placeholder="Member identifier" required />
+                  <Label htmlFor="manual-checkin-reason">Reason</Label>
+                  <Input id="manual-checkin-reason" value={manualReason} onChange={(event) => setManualReason(event.target.value)} placeholder="e.g. QR unreadable at the gate" minLength={5} required />
+                  <Button type="submit" variant="outline" disabled={manualBusy || !manualMemberId.trim() || manualReason.trim().length < 5}>{manualBusy ? <Spinner /> : null}{manualBusy ? "Recording…" : "Record manually"}</Button>
+                </form>
+                <div className="space-y-2">
+                  <p className="text-sm font-semibold">Self check-in link</p>
+                  <p className="text-xs text-muted-foreground">Create a short-lived link for members. They must still sign in with OnePass before attendance is recorded.</p>
+                  <Button type="button" variant="outline" onClick={() => void generateSelfLink()} disabled={selfLinkBusy || !selectedEventId}>{selfLinkBusy ? <Spinner /> : <LinkSimple size={16} />}{selfLinkBusy ? "Creating…" : "Create link"}</Button>
+                  {selfLink && <Input readOnly value={selfLink} aria-label="Self check-in link" onFocus={(event) => event.currentTarget.select()} />}
+                </div>
+              </div>
+            )}
           </>
         )}
 
       </section>
     </>
+  );
+}
+
+function SelfCheckInView({
+  eventId,
+  token,
+  onNotice,
+}: {
+  eventId: string;
+  token: string;
+  onNotice: (message: string) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [locationState, setLocationState] = useState<"idle" | "requesting" | "ready" | "unavailable">("idle");
+  const [coordinates, setCoordinates] = useState<{ latitude: number; longitude: number; accuracyMeters?: number } | null>(null);
+
+  function requestLocation() {
+    if (!navigator.geolocation) { setLocationState("unavailable"); return; }
+    setLocationState("requesting");
+    navigator.geolocation.getCurrentPosition(
+      (position) => { setCoordinates({ latitude: position.coords.latitude, longitude: position.coords.longitude, accuracyMeters: position.coords.accuracy }); setLocationState("ready"); },
+      () => { setLocationState("unavailable"); },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 },
+    );
+  }
+
+  async function submit() {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const response = await apiFetch("/api/checkin/self", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ eventId, token, ...(coordinates ? { geoVerification: coordinates } : {}) }) });
+      const payload = (await response.json().catch(() => ({}))) as { message?: string };
+      onNotice(response.ok ? "Your attendance was recorded." : payload.message ?? "Self check-in was rejected.");
+    } catch { onNotice("Self check-in failed. Check your connection and try again."); }
+    finally { setBusy(false); }
+  }
+
+  return (
+    <section className="mx-auto max-w-xl border bg-card p-5 sm:p-7">
+      <p className="text-[10px] font-bold uppercase tracking-[0.22em] text-primary">OnePass verified check-in</p>
+      <h1 className="mt-2 text-2xl font-bold">Check in to this event</h1>
+      <p className="mt-2 text-sm leading-6 text-muted-foreground">Your signed-in OnePass account identifies you. Attendance is recorded once and cannot be duplicated.</p>
+      <div className="mt-6 space-y-3">
+        <Button type="button" variant="outline" onClick={requestLocation} disabled={locationState === "requesting"} className="w-full">{locationState === "requesting" ? <Spinner /> : <MapPin size={17} />}{locationState === "requesting" ? "Checking location…" : locationState === "ready" ? "Location ready" : "Check my location"}</Button>
+        {locationState === "unavailable" && <p className="text-xs text-amber-700">Location is unavailable. If this event requires a strict geofence, enable location access and try again.</p>}
+        <Button type="button" onClick={() => void submit()} disabled={busy} className="w-full">{busy ? <Spinner /> : <CheckCircle size={17} />}{busy ? "Recording…" : "Confirm check-in"}</Button>
+      </div>
+    </section>
   );
 }
 
@@ -2396,6 +2510,10 @@ type HealthProbe = {
   };
   probe?: {
     appResolved: boolean;
+    serviceTokenOk?: boolean;
+    serviceTokenStatus?: number;
+    serviceTokenErrorCode?: string | null;
+    serviceTokenHint?: string | null;
     appMode: string | null;
     appStatus: string | null;
     approvedScopes: string[];
@@ -2629,11 +2747,33 @@ function SettingsView({
           icon={<ShieldCheck size={20} />}
           title="OnePass connection"
           description={
-            probe
-              ? `Connected (${probe.appMode ?? "identity"}). Scopes: ${probe.signInScopes.join(" ") || "—"}.`
-              : "PKCE sign-in, tokens verified server-side."
+            probe?.serviceTokenHint
+              ? probe.serviceTokenHint
+              : probe
+                ? `Connected (${probe.appMode ?? "identity"}). Scopes: ${probe.signInScopes.join(" ") || "—"}.`
+                : "PKCE sign-in, tokens verified server-side."
           }
-          status={probe?.appResolved ? "Connected" : health ? "Server enforced" : "Checking…"}
+          status={
+            probe?.appResolved
+              ? "Connected"
+              : probe?.serviceTokenErrorCode === "invalid_client"
+                ? "Secret rejected"
+                : health
+                  ? "Server enforced"
+                  : "Checking…"
+          }
+        />
+        <SettingRow
+          icon={<Clock size={20} />}
+          title="Silent SSO & sessions"
+          description={
+            probe
+              ? probe.offlineAccessApproved
+                ? "offline_access approved — silent sign-in reuses your OnePass session and tokens refresh in place (30-day cookie)."
+                : "offline_access not yet approved — silent sign-in still reuses a live OnePass session, but app sessions last ~1 hour."
+              : "Signs in silently when a OnePass session exists; sign-out blocks auto sign-in."
+          }
+          status={probe ? (probe.offlineAccessApproved ? "Refresh enabled" : "1-hour sessions") : "Runtime checked"}
         />
         <SettingRow
           icon={<MapPin size={20} />}

@@ -42,10 +42,16 @@ function sanitizeSchedule(value: unknown): AttendanceEvent["schedule"] {
 function sanitizeGeofence(value: unknown): NonNullable<AttendanceEvent["geofence"]> {
   if (!value || typeof value !== "object") return { enabled: false, mode: "STRICT" };
   const source = value as Record<string, unknown>;
+  const latitude = typeof source.latitude === "number" && source.latitude >= -90 && source.latitude <= 90 ? source.latitude : undefined;
+  const longitude = typeof source.longitude === "number" && source.longitude >= -180 && source.longitude <= 180 ? source.longitude : undefined;
+  const radiusMeters = typeof source.radiusMeters === "number" && source.radiusMeters >= 10 && source.radiusMeters <= 10000 ? Math.round(source.radiusMeters) : undefined;
   return {
     enabled: source.enabled === true,
     zoneId: cleanString(source.zoneId, 128),
     mode: source.mode === "ADVISORY" ? "ADVISORY" : "STRICT",
+    ...(latitude !== undefined ? { latitude } : {}),
+    ...(longitude !== undefined ? { longitude } : {}),
+    ...(radiusMeters !== undefined ? { radiusMeters } : {}),
   };
 }
 

@@ -7,6 +7,7 @@ import {
   getDataCollection,
   grantedSignInScopes,
   NOTIFICATION_CATEGORY,
+  probeServiceToken,
   resolveAppContext,
 } from "@/lib/server/onepass-integration";
 
@@ -61,6 +62,15 @@ export async function GET(request: NextRequest) {
       resolveAppContext().catch(() => null),
       grantedSignInScopes().catch(() => ""),
     ]);
+    // Only spend a token request when app resolution already failed; the
+    // result distinguishes a rejected deployment secret from an outage.
+    const serviceToken = context
+      ? { ok: true, status: 200, errorCode: null }
+      : await probeServiceToken().catch(() => ({
+          ok: false,
+          status: 0,
+          errorCode: "unreachable" as string | null,
+        }));
     const dataCollection = await getDataCollection().catch(() => null);
     const declared =
       dataCollection?.ok && dataCollection.data && typeof dataCollection.data === "object"
@@ -104,6 +114,15 @@ export async function GET(request: NextRequest) {
       forwardedHost: request.headers.get("x-forwarded-host"),
       configuredRedirectOrigin,
       appResolved: Boolean(context),
+      serviceTokenOk: serviceToken.ok,
+      serviceTokenStatus: serviceToken.status,
+      serviceTokenErrorCode: serviceToken.errorCode,
+      serviceTokenHint:
+        serviceToken.errorCode === "invalid_client"
+          ? "This deployment's ONEPASS_OIDC_CLIENT_SECRET is rejected by OnePass (invalid_client). Rotate it in the Developer Console and update this deployment's env (and .env.local locally) — no code change needed."
+          : serviceToken.errorCode === "unreachable"
+            ? "OnePass could not be reached for the service-token request (it may be cold-starting). Retry in a few seconds."
+            : null,
       appNumericIdResolved: Boolean(context?.numericId),
       appMode: context?.mode ?? null,
       appStatus: context?.status ?? null,

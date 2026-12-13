@@ -91,6 +91,65 @@ function clientCredentials() {
   return clientId && clientSecret ? { clientId, clientSecret } : null;
 }
 
+type ServiceTokenFetch = {
+  token: string | null;
+  status: number;
+  /** Machine-readable upstream error (e.g. `invalid_client`), sanitized. */
+  errorCode: string | null;
+  expiresIn?: number;
+};
+
+async function fetchServiceToken(): Promise<ServiceTokenFetch> {
+  const creds = clientCredentials();
+  if (!creds) return { token: null, status: 0, errorCode: "not_configured" };
+
+  let response: Response;
+  try {
+    response = await fetch(
+      process.env.ONEPASS_OIDC_TOKEN_URL ?? `${getOnePassIssuer()}/oauth/token`,
+      {
+        method: "POST",
+        headers: {
+          authorization: `Basic ${Buffer.from(`${creds.clientId}:${creds.clientSecret}`).toString("base64")}`,
+          "content-type": "application/x-www-form-urlencoded",
+          accept: "application/json",
+        },
+        body: "grant_type=client_credentials",
+        cache: "no-store",
+        ...fetchSignal(),
+      },
+    );
+  } catch {
+    return { token: null, status: 0, errorCode: "unreachable" };
+  }
+  if (!response.ok) {
+    const rawBody = await response.text().catch(() => "");
+    const code = /"(?:error)"\s*:\s*"([a-z_]{3,40})"/.exec(rawBody)?.[1];
+    return { token: null, status: response.status, errorCode: code ?? "failed" };
+  }
+  const tokens = (await response.json().catch(() => null)) as {
+    access_token?: string;
+    expires_in?: number;
+  } | null;
+  if (!tokens?.access_token) {
+    return { token: null, status: response.status, errorCode: "invalid_response" };
+  }
+  return {
+    token: tokens.access_token,
+    status: response.status,
+    errorCode: null,
+    expiresIn: tokens.expires_in,
+  };
+}
+
+function cacheServiceToken(result: ServiceTokenFetch): string {
+  ccCache = {
+    value: result.token as string,
+    expiresAt: Date.now() + Math.max((result.expiresIn ?? 3600) - 60, 60) * 1000,
+  };
+  return ccCache.value;
+}
+
 /** Client-credentials access token (cached until shortly before expiry). */
 export async function getServiceAccessToken(forceRefresh = false): Promise<string | null> {
   const creds = clientCredentials();
@@ -98,32 +157,38 @@ export async function getServiceAccessToken(forceRefresh = false): Promise<strin
   if (!forceRefresh && ccCache && ccCache.expiresAt > Date.now()) return ccCache.value;
   if (forceRefresh) ccCache = null;
 
-  const response = await fetch(
-    process.env.ONEPASS_OIDC_TOKEN_URL ?? `${getOnePassIssuer()}/oauth/token`,
-    {
-      method: "POST",
-      headers: {
-        authorization: `Basic ${Buffer.from(`${creds.clientId}:${creds.clientSecret}`).toString("base64")}`,
-        "content-type": "application/x-www-form-urlencoded",
-        accept: "application/json",
-      },
-      body: "grant_type=client_credentials",
-      cache: "no-store",
-      ...fetchSignal(),
-    },
-  );
-  if (!response.ok) {
-    throw new Error(`OnePass client-credentials token request failed (${response.status})`);
+  const result = await fetchServiceToken();
+  if (!result.token) {
+    throw new Error(`OnePass client-credentials token request failed (${result.status})`);
   }
-  const tokens = (await response.json()) as { access_token?: string; expires_in?: number };
-  if (!tokens.access_token) {
-    throw new Error("OnePass token response did not contain an access token");
+  return cacheServiceToken(result);
+}
+
+export type ServiceTokenProbe = {
+  ok: boolean;
+  status: number;
+  /** `invalid_client` = deployment secret rejected — rotate in Console. */
+  errorCode: string | null;
+};
+
+/**
+ * Non-throwing client-credentials probe for `/api/health?probe=1` and the
+ * Settings diagnostics. Distinguishes a rejected deployment secret
+ * (`invalid_client` — rotate `ONEPASS_OIDC_CLIENT_SECRET` in the Developer
+ * Console and update this deployment's env, no code change) from OnePass
+ * being unreachable, which previously both surfaced as a bare
+ * "app not resolved". Never returns token material.
+ */
+export async function probeServiceToken(): Promise<ServiceTokenProbe> {
+  if (ccCache && ccCache.expiresAt > Date.now()) {
+    return { ok: true, status: 200, errorCode: null };
   }
-  ccCache = {
-    value: tokens.access_token,
-    expiresAt: Date.now() + Math.max((tokens.expires_in ?? 3600) - 60, 60) * 1000,
-  };
-  return ccCache.value;
+  const result = await fetchServiceToken();
+  if (result.token) {
+    cacheServiceToken(result);
+    return { ok: true, status: result.status, errorCode: null };
+  }
+  return { ok: false, status: result.status, errorCode: result.errorCode };
 }
 
 /** Resolve this app's numeric id + approved scopes. Never throws. */

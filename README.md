@@ -78,6 +78,18 @@ page finds only an expired access token, it redirects to
 cannot write the rotated cookies. `GET /api/auth/onepass/logout`
 revokes the token at OnePass (best effort) and clears cookies.
 
+Silent SSO: the signed-out landing page makes **one** automatic
+`prompt=none` attempt per tab session (`SilentSsoInit`). With a live
+OnePass session this signs in with no picker; without one, OnePass
+answers `login_required`, the start route's silent-attempt cookie lets
+the callback land cleanly on `?silent=failed` (no banner, no redirect
+loop), and further attempts are blocked for that tab. Explicit sign-out
+sets a 30-day `onepass_silent_blocked` cookie so silent SSO never
+re-signs a user out-recently back in; the next successful sign-in
+clears it. In the AdminShell iframe the default sign-in button instead
+calls the bridge's `requestConsent()` (parent popup → frame reload →
+silent attempt), keeping admins inside the shell.
+
 Sign-in scopes: the start route requests the desired set (`openid
 profile email student_id avatar notification.send operator.access
 offline_access`) **intersected with the scopes OnePass has approved
@@ -231,6 +243,55 @@ only after administrator approval — submit them early.
    now also fires automatically on event create/open with measured
    health latency. Member-facing notifications respect the third-party
    50/150-char title/body caps (truncated in code).
+
+## Demo runbook (OnePass capabilities)
+
+Prerequisites (console-side, one-time — see checklist above): production
+redirect URI registered, `operator.access` + `offline_access` (+ `avatar`)
+approved, Admin System designation, `attendance` notification category,
+`operator_roles` mirrored, webhook URL set. Verify anytime with
+`GET /api/health?probe=1` (production): `appResolved`, `approvedScopes`,
+`operatorScopeApproved`, `offlineAccessApproved`,
+`dataCollectionDeclared`, and `serviceTokenErrorCode` — `invalid_client`
+means this deployment's `ONEPASS_OIDC_CLIENT_SECRET` was rotated in the
+Console; rotate/copy it into the deployment env (and `.env.local`) and
+redeploy. Demo against production for sign-in: the production client
+rejects the localhost callback.
+
+1. **Silent SSO** — sign in at OnePass once, then open the app directly:
+   landing auto-attempts `prompt=none` and loads the shell with no
+   picker. Sign out in the app and reload: you stay signed out (silent
+   block), and the explicit button signs you back in.
+2. **AdminShell embed** — OnePass Admin → Attendance canvas: bridge
+   handshake (`ready`/`auth`/`resize`, operator/admin identity carried by
+   the shell), single-scroll sizing, in-shell navigation. Signed-out in
+   the frame, the sign-in button uses the parent consent popup
+   (`requestConsent`); the reloaded frame then signs in silently.
+3. **Deep sync** — Settings → **Sync with OnePass**: data-collection
+   declared (3 categories), CardShell card registered (approve/order it
+   in Admin → CardShell; aggregates appear on the dashboard), analytics +
+   health pushed. Event create/open re-pushes automatically.
+4. **Notifications** — Settings test send (admins audience) and an
+   event-open broadcast (members): exactly-once dispatch IDs in
+   Firestore `notification_dispatches`; failures show the upstream code
+   (e.g. `admin_tool_required`) with the console fix in Settings.
+5. **Tool operators** — OnePass → Tool Operators: assign a verified
+   student the declared **Gate Scanner** role for one OPEN event
+   (`scan` + `manage_checkins`; invitation minting is handled by
+   `/api/v1/operator/mint-invitation`). The operator signs in (token now
+   carries `operator.access`), opens Check-in, scans a member QR —
+   OnePass verifies it live (`/api/v1/verify/organizer`), duplicates
+   get 409. Revoke/expire the assignment and the next scan is denied.
+6. **Member self check-in** — admin creates a self check-in link for an
+   OPEN event; member opens it signed-out, signs in with OnePass, lands
+   back on the check-in with identity bound to their account (strict
+   geofence, when configured, is evaluated server-side; raw coordinates
+   are never stored).
+7. **Privacy/deletion** — delete a test member at OnePass: the HMAC
+   webhook (`/api/onepass/webhook`) deletes their attendance records
+   here, acknowledges, and confirms completion with OnePass.
+8. **Revocation** — revoke the app/token at OnePass: the next API call
+   fails closed (every request re-verifies against `/oauth/userinfo`).
 
 `onepass.config.json` in this repo root is the declarative manifest
 (modes, audiences admin/member/toolOperator, navigation, permissions,

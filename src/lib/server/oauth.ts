@@ -9,6 +9,14 @@ export const ACCESS_TOKEN_COOKIE = "onepass_access_token";
 export const REFRESH_TOKEN_COOKIE = "onepass_refresh_token";
 export const OAUTH_STATE_COOKIE = "onepass_oauth_state";
 export const OAUTH_RETURN_TO_COOKIE = "onepass_return_to";
+/** Set by the start route for `prompt=none` attempts so the callback can
+ *  turn `login_required`/`consent_required` into a clean landing (no error
+ *  banner) instead of treating a silent probe as a failed sign-in. */
+export const OAUTH_SILENT_COOKIE = "onepass_silent_attempt";
+/** Set on sign-out: suppresses automatic silent SSO until the user
+ *  explicitly signs in again, so logging out never bounces straight back
+ *  in. Cleared by the callback on any successful sign-in. */
+export const SILENT_BLOCK_COOKIE = "onepass_silent_blocked";
 
 /** Only same-origin relative paths may be used as post-login targets. */
 export function sanitizeReturnTo(value: unknown): string | null {
@@ -27,6 +35,8 @@ export function sanitizeReturnTo(value: unknown): string | null {
 export const PKCE_VERIFIER_COOKIE = "onepass_pkce_verifier";
 /** Refresh tokens are long-lived; the cookie mirrors that (30 days). */
 export const REFRESH_TOKEN_COOKIE_MAX_AGE = 30 * 24 * 60 * 60;
+/** Sign-out suppression of silent SSO mirrors the refresh lifetime. */
+export const SILENT_BLOCK_COOKIE_MAX_AGE = REFRESH_TOKEN_COOKIE_MAX_AGE;
 
 export function oauthConfig() {
   const clientId = process.env.ONEPASS_OIDC_CLIENT_ID;
@@ -181,4 +191,5 @@ export function clearSessionCookies(response: NextResponse) {
   clearCookie(response, REFRESH_TOKEN_COOKIE);
   clearCookie(response, OAUTH_STATE_COOKIE);
   clearCookie(response, PKCE_VERIFIER_COOKIE);
+  clearCookie(response, OAUTH_SILENT_COOKIE);
 }

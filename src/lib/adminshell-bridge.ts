@@ -58,6 +58,21 @@ export function initAdminShellBridge(
   };
 }
 
+/**
+ * Ask the AdminShell parent to run its interactive consent flow (bridge
+ * 1.1.0+): the parent opens the OnePass authorize page in a top-level
+ * popup — a consent screen cannot render inside the sandboxed iframe —
+ * and reloads this frame when it closes, at which point the landing
+ * page's silent-SSO attempt (`prompt=none`) signs in without a picker.
+ * Returns false when no bridge is active (not framed), so callers can
+ * fall back to a normal top-frame navigation.
+ */
+export function requestConsentInShell(): boolean {
+  if (!activeBridge) return false;
+  activeBridge.requestConsent();
+  return true;
+}
+
 /** Ask the AdminShell parent to navigate (in-shell for /admin paths). */
 export function navigateInShell(url: string): boolean {
   if (!activeBridge) return false;

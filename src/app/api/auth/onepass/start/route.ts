@@ -6,6 +6,7 @@ import {
   createPkcePair,
   oauthConfig,
   OAUTH_RETURN_TO_COOKIE,
+  OAUTH_SILENT_COOKIE,
   OAUTH_STATE_COOKIE,
   PKCE_VERIFIER_COOKIE,
   requestOrigin,
@@ -13,6 +14,7 @@ import {
   sanitizePromptParam,
   sanitizeReturnTo,
   sessionCookieOptions,
+  SILENT_BLOCK_COOKIE,
 } from "@/lib/server/oauth";
 import {
   getServiceAccessToken,
@@ -25,6 +27,21 @@ export async function GET(request: NextRequest) {
   try {
     const config = oauthConfig();
     const redirectUri = resolveRedirectUri(requestOrigin(request.headers, request.nextUrl.origin));
+
+    // Silent-SSO guard: after an explicit sign-out, a `prompt=none`
+    // attempt must never bounce the user straight back in. Land cleanly
+    // on the requested return target without contacting OnePass.
+    const requestedPrompt = sanitizePromptParam(
+      request.nextUrl.searchParams.get("prompt"),
+    );
+    if (
+      requestedPrompt === "none" &&
+      request.cookies.get(SILENT_BLOCK_COOKIE)?.value
+    ) {
+      const target =
+        sanitizeReturnTo(request.nextUrl.searchParams.get("returnTo")) ?? "/";
+      return NextResponse.redirect(new URL(target, request.url));
+    }
 
     // Fail fast with an actionable message when this environment's
     // callback is not registered in the OnePass Developer Console
@@ -74,10 +91,15 @@ export async function GET(request: NextRequest) {
     url.searchParams.set("state", state);
     url.searchParams.set("code_challenge", challenge);
     url.searchParams.set("code_challenge_method", "S256");
-    const prompt = sanitizePromptParam(request.nextUrl.searchParams.get("prompt"));
+    const prompt = requestedPrompt;
     if (prompt) url.searchParams.set("prompt", prompt);
 
     const response = NextResponse.redirect(url);
+    if (prompt === "none") {
+      // Marks this attempt silent so the callback can map
+      // login_required/consent_required to a clean landing (see callback).
+      response.cookies.set(OAUTH_SILENT_COOKIE, "1", sessionCookieOptions(600));
+    }
     // 1h (not 10m): the OnePass account picker can sit on a loading
     // spinner for several minutes on a cold Render instance; the state
     // and PKCE cookies must still be alive when the user finally picks
