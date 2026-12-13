@@ -248,6 +248,10 @@ export function AttendanceShell({
   const [operatorCapable, setOperatorCapable] = useState<boolean | null>(
     isAdmin ? true : null,
   );
+  // True when the current sign-in predates operator.access approval: the
+  // token lacks the scope, so operator pages stay hidden except Operators
+  // itself, which explains the fix (sign out and back in).
+  const [operatorScopeMissing, setOperatorScopeMissing] = useState(false);
 
   useEffect(() => {
     if (isAdmin) return;
@@ -261,7 +265,10 @@ export function AttendanceShell({
         const payload = (await response.json().catch(() => ({}))) as {
           scope_missing?: boolean;
         };
-        if (!cancelled) setOperatorCapable(payload.scope_missing !== true);
+        if (!cancelled) {
+          setOperatorCapable(payload.scope_missing !== true);
+          setOperatorScopeMissing(payload.scope_missing === true);
+        }
       } catch {
         if (!cancelled) setOperatorCapable(false);
       }
@@ -273,6 +280,9 @@ export function AttendanceShell({
 
   const visibleNav = navItems.filter(({ id }) => {
     if (isAdmin || operatorCapable) return true;
+    // Scope-missing sign-ins keep the Operators page visible: it carries
+    // the "sign in again" recovery action instead of a dead end.
+    if (operatorScopeMissing && id === "operators") return true;
     return id === "overview" || id === "pass" || id === "settings";
   });
 
@@ -280,7 +290,9 @@ export function AttendanceShell({
   const activeView: View =
     !isAdmin &&
     operatorCapable === false &&
-    (view === "events" || view === "operators" || view === "check-in")
+    (view === "events" ||
+      view === "check-in" ||
+      (view === "operators" && !operatorScopeMissing))
       ? "overview"
       : view;
   const [inviteBanner, setInviteBanner] = useState(inviteEvent ?? null);
