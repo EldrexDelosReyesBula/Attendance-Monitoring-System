@@ -18,6 +18,13 @@ type NotificationInput = {
   actionLabel?: string;
   /** OnePass audience: "admins" (default, ops notices) or "all_members". */
   audience?: string;
+  /**
+   * Target one member directly (OnePass `user_id` audience). The value is
+   * the member's numeric OnePass user id (OAuth `sub`), which OnePass
+   * routes through its consent/category/rate gates and drops with
+   * `delivered: false` when the member has not consented.
+   */
+  targetUserId?: string;
 };
 
 type DispatchResult = "sent" | "already_sent" | "in_progress" | "not_configured" | "failed";
@@ -121,7 +128,8 @@ export async function dispatchAttendanceNotification(
     // audiences cap at 50-char titles / 150-char bodies; administrator
     // notices may use 255 / 5,000. Truncate member-facing copy so a long
     // event title/venue can never 422 the broadcast.
-    const isAdminAudience = (input.audience ?? "admins") === "admins";
+    const effectiveAudience = input.targetUserId ? "user_id" : (input.audience ?? "admins");
+    const isAdminAudience = effectiveAudience === "admins";
     const truncate = (text: string, max: number) =>
       text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
     const send = (bearer: string) =>
@@ -129,7 +137,8 @@ export async function dispatchAttendanceNotification(
         method: "POST",
         headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" },
         body: JSON.stringify({
-          target_audience: input.audience ?? "admins",
+          target_audience: effectiveAudience,
+          ...(input.targetUserId ? { target_id: input.targetUserId } : {}),
           title: isAdminAudience ? input.title : truncate(input.title, 50),
           body: isAdminAudience ? input.body : truncate(input.body, 150),
           category: input.category ?? NOTIFICATION_CATEGORY,
@@ -150,23 +159,39 @@ export async function dispatchAttendanceNotification(
     }
 
     const responseBody = await response.text();
+    // Targeted sends answer HTTP 200 with `delivered: false` when OnePass
+    // drops the notice at its consent/category gate (reason recorded).
+    // That is a failed dispatch, not a sent one — surface it as such.
+    let parsed: Record<string, unknown> | null = null;
+    try {
+      parsed = JSON.parse(responseBody) as Record<string, unknown>;
+    } catch {
+      parsed = null;
+    }
+    const droppedReason =
+      response.ok && parsed?.delivered === false
+        ? typeof parsed.reason === "string"
+          ? parsed.reason
+          : "dropped"
+        : null;
+    const effectiveOk = response.ok && droppedReason === null;
     await reference.set(
       {
         dispatchId: input.dispatchId,
-        status: response.ok ? "sent" : "failed",
+        status: effectiveOk ? "sent" : "failed",
         statusCode: response.status,
         // Machine-readable upstream code (e.g. admin_tool_required) so the
         // Settings diagnostics can show exactly what to fix in the console.
-        errorCode: response.ok ? null : upstreamErrorCode(responseBody),
+        errorCode: effectiveOk ? null : (droppedReason ?? upstreamErrorCode(responseBody)),
         response: responseBody.slice(0, 2000),
-        sentAt: response.ok ? new Date().toISOString() : null,
-        failedAt: response.ok ? null : new Date().toISOString(),
+        sentAt: effectiveOk ? new Date().toISOString() : null,
+        failedAt: effectiveOk ? null : new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       },
       { merge: true },
     );
 
-    return response.ok ? "sent" : "failed";
+    return effectiveOk ? "sent" : "failed";
   } catch (error) {
     const message = error instanceof Error ? error.message : "Notification request failed";
     console.error("attendance notification dispatch failed", error);

@@ -42,7 +42,10 @@ export async function POST(request: NextRequest) {
       if ((await transaction.get(attendanceReference)).exists) throw conflict("already_checked_in", "You are already checked in for this event");
       transaction.set(attendanceReference, { memberId, method: "URL_SELF_CHECKIN", checkedInAt: new Date().toISOString(), operatorSubject: memberId, geoVerification: geofence?.enabled ? { evaluated, inRange, ...(distance !== null ? { distanceMeters: Math.round(distance) } : {}), ...(typeof geo?.accuracyMeters === "number" ? { accuracyMeters: Math.min(10000, Math.max(0, geo.accuracyMeters)) } : {}) } : null, geofenceReview: geofence?.enabled && !inRange ? "ADVISORY_OUT_OF_RANGE" : "NONE" });
     });
-    await dispatchAttendanceNotification({ dispatchId: `checkin-${eventId}-${memberId}`, title: "Check-in confirmed", body: "Your attendance was recorded.", actionUrl: "/" });
+    // Member-facing confirmation: target the checking-in member directly
+    // (claims.sub is the numeric OnePass user id) instead of broadcasting
+    // the copy to administrators.
+    await dispatchAttendanceNotification({ dispatchId: `checkin-${eventId}-${memberId}`, title: "Check-in confirmed", body: "Your attendance was recorded.", actionUrl: "/", targetUserId: memberId });
     return NextResponse.json({ status: "PRESENT", method: "URL_SELF_CHECKIN" });
   } catch (error) { return errorResponse(error); }
 }
