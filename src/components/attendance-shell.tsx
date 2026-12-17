@@ -29,6 +29,12 @@ import type { AdminShellUser } from "@icsnpc/onepass-admin-bridge";
 import { QRCode as QRCodeSVG } from "react-qr-code";
 
 import { EventTicket } from "@/components/event-ticket";
+import {
+  OperatorAccessContext,
+  useOperatorAccess,
+  useOperatorAccessSession,
+  type EventOperatorAccess,
+} from "@/components/operator-access-provider";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -38,6 +44,7 @@ import {
   initAdminShellBridge,
   reportShellHeight,
 } from "@/lib/adminshell-bridge";
+import { apiFetch } from "@/lib/api-client";
 
 type View = "overview" | "events" | "operators" | "check-in" | "pass" | "settings";
 type EventStatus = "DRAFT" | "SCHEDULED" | "OPEN" | "PAUSED" | "CLOSED";
@@ -68,17 +75,6 @@ type MyTicket = {
   status: string;
   phase: string | null;
   registeredAt: string | null;
-};
-
-type OperatorAccessResult = {
-  active: boolean;
-  permissions: string[];
-  can_check_in: boolean;
-  scope_missing?: boolean;
-  hint?: string;
-  message?: string;
-  role?: string | null;
-  expires_at?: string | null;
 };
 
 const navItems: Array<{ id: View; label: string; icon: typeof House }> = [
@@ -167,38 +163,6 @@ function formatTime(value: string): string {
   });
 }
 
-/**
- * Fetch that transparently refreshes an expired OnePass access token
- * once before retrying. Concurrent 401s share a single refresh call —
- * refresh tokens rotate atomically, so parallel refreshes would race
- * and invalidate each other.
- */
-let refreshInFlight: Promise<boolean> | null = null;
-async function refreshSessionOnce(): Promise<boolean> {
-  if (!refreshInFlight) {
-    refreshInFlight = fetch("/api/auth/onepass/refresh", { method: "POST" })
-      .then((r) => r.ok)
-      .catch(() => false)
-      .finally(() => {
-        refreshInFlight = null;
-      });
-  }
-  return refreshInFlight;
-}
-
-async function apiFetch(input: RequestInfo | string, init?: RequestInit): Promise<Response> {
-  const response = await fetch(input, init);
-  if (response.status !== 401) return response;
-  const refreshed = await refreshSessionOnce();
-  if (!refreshed) {
-    // Session is gone (cookies cleared by the refresh route); reload to
-    // land on the signed-out landing page.
-    window.location.reload();
-    return response;
-  }
-  return fetch(input, init);
-}
-
 /** Inline loading indicator for buttons/actions (paired with text). */
 function Spinner({ size = 16 }: { size?: number }) {
   return <CircleNotch size={size} className="animate-spin shrink-0" aria-hidden="true" />;
@@ -242,41 +206,18 @@ export function AttendanceShell({
   const [checkInEventId, setCheckInEventId] = useState("");
   const [bridgeUser, setBridgeUser] = useState<AdminShellUser | null>(null);
   const [creating, setCreating] = useState(false);
-  // Plain members don't see operator-only pages. Capability = the token
-  // carries operator.access (probe once; assignments are checked live
-  // per event inside those pages).
-  const [operatorCapable, setOperatorCapable] = useState<boolean | null>(
-    isAdmin ? true : null,
-  );
-  // True when the current sign-in predates operator.access approval: the
-  // token lacks the scope, so operator pages stay hidden except Operators
-  // itself, which explains the fix (sign out and back in).
-  const [operatorScopeMissing, setOperatorScopeMissing] = useState(false);
-
-  useEffect(() => {
-    if (isAdmin) return;
-    let cancelled = false;
-    void (async () => {
-      try {
-        const response = await apiFetch(
-          "/api/operator-access?resource_type=event&resource_id=__scope_probe__",
-          { cache: "no-store" },
-        );
-        const payload = (await response.json().catch(() => ({}))) as {
-          scope_missing?: boolean;
-        };
-        if (!cancelled) {
-          setOperatorCapable(payload.scope_missing !== true);
-          setOperatorScopeMissing(payload.scope_missing === true);
-        }
-      } catch {
-        if (!cancelled) setOperatorCapable(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [isAdmin]);
+  // One live operator-access session for the whole shell. It probes the
+  // operator.access scope once, caches each event's access in memory so
+  // switching tabs never re-verifies, and keeps results current with
+  // revalidation + an exact expiry timer. The server still enforces access
+  // on every write.
+  const operatorAccess = useOperatorAccessSession({
+    isAdmin,
+    events,
+    selectedEventId: checkInEventId || undefined,
+  });
+  const operatorCapable = operatorAccess.capable;
+  const operatorScopeMissing = operatorAccess.scopeMissing;
 
   const visibleNav = navItems.filter(({ id }) => {
     if (isAdmin || operatorCapable) return true;
@@ -592,6 +533,7 @@ export function AttendanceShell({
     .join("");
 
   return (
+    <OperatorAccessContext.Provider value={operatorAccess}>
     <div className="min-h-screen bg-muted text-foreground">
       <header className="sticky top-0 z-20 border-b bg-card/95 backdrop-blur">
         <div className="flex h-16 w-full items-center justify-between px-4 sm:px-8">
@@ -981,6 +923,7 @@ export function AttendanceShell({
         </div>
       </nav>
     </div>
+    </OperatorAccessContext.Provider>
   );
 }
 
@@ -1808,62 +1751,30 @@ function EventsView({
   );
 }
 
+function operatorAccessLabel(result?: EventOperatorAccess): string {
+  if (!result || result.status === "checking") return "Checking";
+  if (result.status === "allowed") return "Can scan";
+  if (result.reason === "expired" || result.status === "expired") return "Expired";
+  if (result.reason === "revoked") return "Revoked";
+  if (result.reason === "error") return "Unavailable";
+  if (result.reason === "missing_permission") return "No scan permission";
+  return "No access";
+}
+
 function OperatorsView({ events, isAdmin }: { events: AttendanceEvent[]; isAdmin: boolean }) {
+  // Results come from the shell-level session: already cached when this tab
+  // opens, kept live by revalidation + expiry timers, no re-verify flash.
+  const { eventAccess, refreshAll, refreshingAll, capable, scopeMissing } = useOperatorAccess();
   const selectable = events.filter((event) => event.status !== "CLOSED").slice(0, 20);
-  const [rows, setRows] = useState<Record<string, OperatorAccessResult>>({});
-  const [checking, setChecking] = useState(false);
-  const [anyScopeMissing, setAnyScopeMissing] = useState(false);
-
-  const checkAll = useCallback(async () => {
-    const targets = events.filter((event) => event.status !== "CLOSED").slice(0, 20);
-    if (isAdmin || targets.length === 0) return;
-    setChecking(true);
-    try {
-      const entries = await Promise.all(
-        targets.map(async (event) => {
-          try {
-            const response = await apiFetch(
-              `/api/operator-access?resource_type=event&resource_id=${encodeURIComponent(event.id)}`,
-              { cache: "no-store" },
-            );
-            const payload = (await response.json().catch(() => ({}))) as OperatorAccessResult;
-            return [
-              event.id,
-              {
-                ...payload,
-                active: payload.active === true,
-                permissions: Array.isArray(payload.permissions) ? payload.permissions : [],
-                can_check_in: payload.can_check_in === true,
-              },
-            ] as const;
-          } catch {
-            return [
-              event.id,
-              { active: false, permissions: [], can_check_in: false } as OperatorAccessResult,
-            ] as const;
-          }
-        }),
-      );
-      const next: Record<string, OperatorAccessResult> = {};
-      let scopeMissing = false;
-      for (const [id, result] of entries) {
-        next[id] = result;
-        if (result.scope_missing) scopeMissing = true;
-      }
-      setRows(next);
-      setAnyScopeMissing(scopeMissing);
-    } finally {
-      setChecking(false);
-    }
-  }, [isAdmin, events]);
-
-  useEffect(() => {
-    queueMicrotask(() => void checkAll());
-  }, [checkAll]);
-
+  const hasAnyRecord = selectable.some((event) => eventAccess[event.id]);
+  const initialChecking =
+    !isAdmin && !hasAnyRecord && (capable === null || capable === true);
+  const anyScopeMissing =
+    scopeMissing ||
+    selectable.some((event) => eventAccess[event.id]?.scopeMissing === true);
   const assignedCount = isAdmin
     ? selectable.length
-    : Object.values(rows).filter((r) => r.can_check_in).length;
+    : selectable.filter((event) => eventAccess[event.id]?.status === "allowed").length;
 
   return (
     <>
@@ -1873,9 +1784,15 @@ function OperatorsView({ events, isAdmin }: { events: AttendanceEvent[]; isAdmin
         description="Live from OnePass, per event."
         action={
           !isAdmin ? (
-            <Button type="button" variant="outline" className="w-full sm:w-auto" onClick={() => void checkAll()} disabled={checking}>
-              {checking ? <Spinner /> : null}
-              {checking ? "Checking…" : "Check again"}
+            <Button
+              type="button"
+              variant="outline"
+              className="w-full sm:w-auto"
+              onClick={() => void refreshAll()}
+              disabled={refreshingAll || selectable.length === 0}
+            >
+              {refreshingAll ? <Spinner /> : null}
+              {refreshingAll ? "Checking…" : "Check again"}
             </Button>
           ) : undefined
         }
@@ -1902,7 +1819,7 @@ function OperatorsView({ events, isAdmin }: { events: AttendanceEvent[]; isAdmin
         </div>
       ) : (
         <div className="border bg-card px-4 py-3 text-sm" role="status">
-          {checking && Object.keys(rows).length === 0
+          {initialChecking || (refreshingAll && !hasAnyRecord)
             ? "Checking your assignments…"
             : assignedCount > 0
               ? `You can run check-in for ${assignedCount} event${assignedCount === 1 ? "" : "s"}.`
@@ -1911,7 +1828,7 @@ function OperatorsView({ events, isAdmin }: { events: AttendanceEvent[]; isAdmin
       )}
 
       <section className="mt-6 border bg-card">
-        {checking && Object.keys(rows).length === 0 ? (
+        {initialChecking ? (
           <div className="space-y-3 p-5" role="status" aria-label="Checking operator access">
             <Skeleton className="h-14 w-full" />
             <Skeleton className="h-14 w-full" />
@@ -1925,8 +1842,9 @@ function OperatorsView({ events, isAdmin }: { events: AttendanceEvent[]; isAdmin
         ) : (
           <ul className="divide-y">
             {selectable.map((event) => {
-              const result = rows[event.id];
-              const allowed = isAdmin || result?.can_check_in === true;
+              const result = eventAccess[event.id];
+              const allowed = isAdmin || result?.status === "allowed";
+              const checkingRow = !isAdmin && (!result || result.status === "checking");
               return (
                 <li key={event.id} className="flex flex-wrap items-center gap-3 px-5 py-4">
                   <div className="min-w-0 flex-1">
@@ -1934,8 +1852,8 @@ function OperatorsView({ events, isAdmin }: { events: AttendanceEvent[]; isAdmin
                     <p className="mt-0.5 text-xs text-muted-foreground">
                       {event.venue} · {event.status.toLowerCase()}
                       {result?.role ? ` · ${result.role}` : ""}
-                      {result?.expires_at
-                        ? ` · until ${formatTime(result.expires_at)}`
+                      {result?.expiresAt
+                        ? ` · until ${formatTime(new Date(result.expiresAt).toISOString())}`
                         : ""}
                     </p>
                     {result && result.permissions.length > 0 && (
@@ -1948,15 +1866,18 @@ function OperatorsView({ events, isAdmin }: { events: AttendanceEvent[]; isAdmin
                       </div>
                     )}
                   </div>
-                  {checking && !result && !isAdmin ? (
+                  {checkingRow ? (
                     <span className="flex items-center gap-2 text-xs text-muted-foreground"><Spinner size={14} /> Checking</span>
                   ) : allowed ? (
                     <span className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-emerald-700">
                       <CheckCircle size={16} /> Can scan
                     </span>
                   ) : (
-                    <span className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-muted-foreground">
-                      <WarningCircle size={16} /> No access
+                    <span
+                      className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-muted-foreground"
+                      title={result?.message}
+                    >
+                      <WarningCircle size={16} /> {operatorAccessLabel(result)}
                     </span>
                   )}
                 </li>
@@ -1991,13 +1912,8 @@ function CheckInView({
   const [selfLink, setSelfLink] = useState("");
   const [selfLinkBusy, setSelfLinkBusy] = useState(false);
   const [scanning, setScanning] = useState(false);
-  const [accessResult, setAccessResult] = useState<{
-    eventId: string;
-    allowed: boolean;
-    hint: string;
-    scopeMissing?: boolean;
-  } | null>(null);
-  const [accessRetry, setAccessRetry] = useState(0);
+  const [submitting, setSubmitting] = useState(false);
+  const { getEventAccess, refreshEvent, refreshing } = useOperatorAccess();
   const videoRef = useRef<HTMLVideoElement>(null);
   const controlsRef = useRef<{ stop: () => void } | null>(null);
   const firedRef = useRef(false);
@@ -2007,76 +1923,27 @@ function CheckInView({
   const selectedEventId =
     eventId || openEvents[0]?.id || "";
 
-  // Verify this user's OnePass operator permission for the selected event
-  // before offering the camera. Administrators bypass operator assignment
-  // server-side, so they are always allowed. Derived synchronously where
-  // possible; the fetch only fills in the member case.
+  // Read the shell-level cached access for this event. When the operator
+  // already has a verified result, the scanner renders immediately with no
+  // "Verifying…" flash; background revalidation updates this synchronously
+  // when an admin revokes, suspends, or expires the assignment.
+  const access = getEventAccess(selectedEventId);
   const accessState: "checking" | "allowed" | "denied" = !selectedEventId
     ? "denied"
     : isAdmin
       ? "allowed"
-      : accessResult && accessResult.eventId === selectedEventId
-        ? accessResult.allowed
-          ? "allowed"
-          : "denied"
-        : "checking";
+      : access.status === "allowed"
+        ? "allowed"
+        : access.status === "checking"
+          ? "checking"
+          : "denied";
   const accessHint = !selectedEventId
     ? "Open an event first — only OPEN events accept check-ins."
     : isAdmin
       ? "Signed in as administrator — check-in permitted."
-      : accessResult && accessResult.eventId === selectedEventId
-        ? accessResult.hint
-        : "Verifying your OnePass operator access…";
-  const scopeMissing = Boolean(
-    accessResult &&
-      accessResult.eventId === selectedEventId &&
-      accessResult.scopeMissing,
-  );
-
-  useEffect(() => {
-    if (!selectedEventId || isAdmin) return;
-    let cancelled = false;
-    void (async () => {
-      try {
-        const response = await apiFetch(
-          `/api/operator-access?resource_type=event&resource_id=${encodeURIComponent(selectedEventId)}`,
-          { cache: "no-store" },
-        );
-        const payload = (await response.json().catch(() => ({}))) as OperatorAccessResult;
-        if (cancelled) return;
-        if (payload.can_check_in) {
-          setAccessResult({
-            eventId: selectedEventId,
-            allowed: true,
-            hint: `Operator permission confirmed${payload.permissions?.length ? ` (${payload.permissions.join(", ")})` : ""}.`,
-          });
-        } else {
-          setAccessResult({
-            eventId: selectedEventId,
-            allowed: false,
-            scopeMissing: payload.scope_missing === true,
-            hint: payload.scope_missing
-              ? "This sign-in doesn’t include operator access yet. Sign in again once an ICS admin approves it — or ask to be assigned to this event."
-              : "You’re not assigned as an operator for this event yet. Ask an ICS administrator to assign you.",
-          });
-        }
-      } catch {
-        if (!cancelled) {
-          setAccessResult({
-            eventId: selectedEventId,
-            allowed: false,
-            hint: "Operator access could not be verified. Check your connection and retry.",
-          });
-        }
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-    // accessRetry included so "Check again" re-runs verification.
-  }, [selectedEventId, isAdmin, accessRetry]);
-
-  const [submitting, setSubmitting] = useState(false);
+      : access.message;
+  const scopeMissing = !isAdmin && access.scopeMissing;
+  const checkingAccess = refreshing[selectedEventId] === true;
 
   async function submitPayload(qrPayload: string) {
     setSubmitting(true);
@@ -2183,14 +2050,47 @@ function CheckInView({
     }
   }
 
-  function stopScanner() {
+  const stopScanner = useCallback(() => {
     cancelledRef.current = true;
     controlsRef.current?.stop();
     controlsRef.current = null;
     setScanning(false);
-  }
+  }, []);
 
-  useEffect(() => () => stopScanner(), []);
+  useEffect(() => () => stopScanner(), [stopScanner]);
+
+  // If verified access disappears while the operator is on this screen
+  // (admin revokes/suspends, permission removed, or assignment expires),
+  // stop the camera immediately and tell them why.
+  const previousAccessStateRef = useRef<"checking" | "allowed" | "denied" | null>(null);
+  const allowedEventRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (isAdmin) {
+      previousAccessStateRef.current = "allowed";
+      return;
+    }
+    const previous = previousAccessStateRef.current;
+    previousAccessStateRef.current = accessState;
+    if (accessState === "allowed") {
+      allowedEventRef.current = selectedEventId || null;
+      return;
+    }
+    if (previous === "allowed") {
+      stopScanner();
+      if (
+        accessState === "denied" &&
+        selectedEventId &&
+        allowedEventRef.current === selectedEventId
+      ) {
+        onNotice(
+          access.message || "Your operator access for this event is no longer active.",
+        );
+      }
+    }
+    if (accessState === "denied" && allowedEventRef.current !== selectedEventId) {
+      allowedEventRef.current = null;
+    }
+  }, [access.message, accessState, isAdmin, onNotice, selectedEventId, stopScanner]);
 
   return (
     <>
@@ -2246,10 +2146,17 @@ function CheckInView({
             <span className="flex-1">
               {accessState === "checking" ? "Verifying your OnePass operator access…" : accessHint}
             </span>
-            {accessState === "denied" && selectedEventId && (
+            {accessState === "denied" && selectedEventId && !isAdmin && (
               <span className="flex shrink-0 flex-wrap gap-2">
-                <Button type="button" size="sm" variant="outline" onClick={() => setAccessRetry((n) => n + 1)}>
-                  Check again
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void refreshEvent(selectedEventId)}
+                  disabled={checkingAccess}
+                >
+                  {checkingAccess ? <Spinner size={14} /> : null}
+                  {checkingAccess ? "Checking…" : "Check again"}
                 </Button>
                 {scopeMissing && (
                   <Button asChild size="sm" variant="outline">
