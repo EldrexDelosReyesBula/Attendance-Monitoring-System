@@ -1,6 +1,6 @@
 import type { MetadataRoute } from "next";
 
-const LOGO_URL = "https://eldrex.neocities.org/logo/inventory/logo-2.jpg";
+const LOGO_URL = "https://ebula.neocities.org/onepass/app/ics-attendance-logo.webp";
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
@@ -16,7 +16,7 @@ export default function manifest(): MetadataRoute.Manifest {
       {
         src: LOGO_URL,
         sizes: "any",
-        type: "image/jpeg",
+        type: "image/webp",
         purpose: "any",
       },
     ],

@@ -1,6 +1,7 @@
 "use client";
 
-import { useSyncExternalStore } from "react";
+import { CircleNotch } from "@phosphor-icons/react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { requestConsentInShell } from "@/lib/adminshell-bridge";
 import { clearSilentSsoBlock } from "@/lib/silent-sso";
@@ -16,7 +17,7 @@ function useFramed(): boolean {
 
 /**
  * Official OnePass Sign-In Button (Identity Button Kit, crimson variant).
- * Styles: `.onepass-btn` in globals.css (44px height, 4px radius).
+ * Styles: `.onepass-btn` in globals.css (44px minimum height, rounded glass treatment).
  *
  * The href points at this app's `/api/auth/onepass/start` route rather
  * than a raw /oauth/authorize URL: the start route adds the PKCE
@@ -38,15 +39,37 @@ export function OnePassButton({
   className?: string;
 }) {
   const framed = useFramed();
+  const [pending, setPending] = useState(false);
+  const pendingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (pendingTimer.current) clearTimeout(pendingTimer.current);
+    },
+    [],
+  );
+
   return (
     <a
       href={href}
       target={framed ? "_top" : undefined}
       rel={framed ? "noopener" : undefined}
       className={cn("onepass-btn onepass-btn--crimson", className)}
+      aria-label={pending ? "Opening OnePass sign-in" : label}
+      aria-busy={pending}
+      aria-disabled={pending}
       onClick={(event) => {
+        if (pending) {
+          event.preventDefault();
+          return;
+        }
         // Explicit intent: re-arm silent SSO for the reload that follows.
         clearSilentSsoBlock();
+        setPending(true);
+        pendingTimer.current = setTimeout(() => {
+          setPending(false);
+          pendingTimer.current = null;
+        }, 15_000);
         if (
           framed &&
           href === "/api/auth/onepass/start" &&
@@ -56,14 +79,18 @@ export function OnePassButton({
         }
       }}
     >
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img
-        src="https://ebula.neocities.org/onepass/assets/onepass-logo.png"
-        alt="OnePass"
-        width={20}
-        height={20}
-      />
-      <span>{label}</span>
+      {pending ? (
+        <CircleNotch aria-hidden="true" className="animate-spin" />
+      ) : (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src="https://ebula.neocities.org/onepass/assets/onepass-logo.png"
+          alt=""
+          width={20}
+          height={20}
+        />
+      )}
+      <span aria-live="polite">{pending ? "Opening…" : label}</span>
     </a>
   );
 }

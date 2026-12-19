@@ -2,7 +2,11 @@ import { connection, NextRequest, NextResponse } from "next/server";
 
 import { getFirebaseAdmin } from "@/lib/server/firebase-admin";
 import { bearerToken, errorResponse, unauthorized } from "@/lib/server/http";
+import { isEventVisibleToUser } from "@/lib/server/event-visibility";
+import { storedEventOffers } from "@/lib/server/event-offers";
 import { verifyOnePassToken } from "@/lib/server/onepass-auth";
+
+const PRIVATE_CACHE_CONTROL = "private, no-store";
 
 /**
  * The signed-in member's registered events (for the My Pass tickets).
@@ -31,18 +35,25 @@ export async function GET(request: NextRequest) {
           const eventSnap = eventId
             ? await firestore.doc(`events/${eventId}`).get()
             : null;
+          if (
+            !eventSnap?.exists ||
+            !isEventVisibleToUser(eventSnap.data() ?? {}, claims)
+          ) {
+            return null;
+          }
+          const offerIds = Array.isArray(doc.get("offerIds"))
+            ? doc.get("offerIds").filter((id: unknown): id is string => typeof id === "string")
+            : [];
           return {
             eventId,
-            title: eventSnap?.exists
-              ? String(eventSnap.get("title") ?? "Untitled event")
-              : "Untitled event",
-            venue: eventSnap?.exists
-              ? String(eventSnap.get("venue") ?? "")
-              : "",
-            status: eventSnap?.exists
-              ? String(eventSnap.get("status") ?? "")
-              : "",
+            title: String(eventSnap.get("title") ?? "Untitled event"),
+            venue: String(eventSnap.get("venue") ?? ""),
+            status: String(eventSnap.get("status") ?? ""),
             phase: typeof doc.get("phase") === "string" ? doc.get("phase") : null,
+            offerIds,
+            offers: storedEventOffers(eventSnap.get("offers")).filter((offer) =>
+              offerIds.includes(offer.id),
+            ),
             registeredAt:
               typeof doc.get("registeredAt") === "string"
                 ? doc.get("registeredAt")
@@ -51,11 +62,19 @@ export async function GET(request: NextRequest) {
         }),
     );
 
-    tickets.sort((a, b) =>
+    const visibleTickets = tickets.filter(
+      (ticket): ticket is NonNullable<typeof ticket> => ticket !== null,
+    );
+    visibleTickets.sort((a, b) =>
       String(b.registeredAt ?? "").localeCompare(String(a.registeredAt ?? "")),
     );
-    return NextResponse.json({ tickets });
+    return NextResponse.json(
+      { tickets: visibleTickets },
+      { headers: { "cache-control": PRIVATE_CACHE_CONTROL } },
+    );
   } catch (error) {
-    return errorResponse(error);
+    const response = errorResponse(error);
+    response.headers.set("cache-control", PRIVATE_CACHE_CONTROL);
+    return response;
   }
 }

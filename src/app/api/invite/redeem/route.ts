@@ -10,6 +10,7 @@ import {
   unauthorized,
 } from "@/lib/server/http";
 import { normalizeInviteCode } from "@/lib/server/invites";
+import { assertEventVisibleToUser } from "@/lib/server/event-visibility";
 import { verifyOnePassToken } from "@/lib/server/onepass-auth";
 
 /**
@@ -22,7 +23,7 @@ export async function POST(request: NextRequest) {
   try {
     const token = bearerToken(request);
     if (!token) throw unauthorized("OnePass sign-in is required");
-    await verifyOnePassToken(token);
+    const claims = await verifyOnePassToken(token);
 
     const body = await readJson<{ code?: unknown }>(request);
     const code = normalizeInviteCode(body.code);
@@ -35,11 +36,11 @@ export async function POST(request: NextRequest) {
       throw notFound("Invitation not found or revoked");
     }
     const eventId = String(invite.get("eventId") ?? "");
-    const { FieldValue } = await import("firebase-admin/firestore");
-    await inviteRef.update({ uses: FieldValue.increment(1) }).catch(() => undefined);
 
     if (!eventId) {
       // Tool-wide operator invitation (no specific event).
+      const { FieldValue } = await import("firebase-admin/firestore");
+      await inviteRef.update({ uses: FieldValue.increment(1) });
       return NextResponse.json({
         code,
         event: null,
@@ -49,6 +50,9 @@ export async function POST(request: NextRequest) {
     }
     const eventSnap = await firestore.collection("events").doc(eventId).get();
     if (!eventSnap.exists) throw notFound("Invited event no longer exists");
+    assertEventVisibleToUser(eventSnap.data() ?? {}, claims);
+    const { FieldValue } = await import("firebase-admin/firestore");
+    await inviteRef.update({ uses: FieldValue.increment(1) });
 
     return NextResponse.json({
       code,

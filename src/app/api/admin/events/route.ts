@@ -16,11 +16,25 @@ import {
   readJson,
 } from "@/lib/server/http";
 import { requireAdmin } from "@/lib/server/onepass-auth";
+import {
+  sanitizeAllowedUserIds,
+  sanitizeEventVisibility,
+  storedAllowedUserIds,
+  storedEventVisibility,
+} from "@/lib/server/event-visibility";
+import { sanitizeEventOffers } from "@/lib/server/event-offers";
 import { sanitizeRegistration } from "@/lib/server/registration";
 import type { AttendanceEvent, CheckInMethod, EventStatus } from "@/types/attendance";
 
 const STATUSES: EventStatus[] = ["DRAFT", "SCHEDULED", "OPEN", "PAUSED", "CLOSED"];
 const MODES: CheckInMethod[] = ["QR_SCAN", "URL_SELF_CHECKIN", "MANUAL_ADMIN"];
+const PRIVATE_CACHE_CONTROL = "private, no-store";
+
+function privateError(error: unknown) {
+  const response = errorResponse(error);
+  response.headers.set("cache-control", PRIVATE_CACHE_CONTROL);
+  return response;
+}
 
 function cleanString(value: unknown, maxLength: number): string | undefined {
   if (typeof value !== "string") return undefined;
@@ -77,9 +91,12 @@ export async function GET(request: NextRequest) {
         return { id: doc.id, present, ...doc.data() };
       }),
     );
-    return NextResponse.json({ events });
+    return NextResponse.json(
+      { events },
+      { headers: { "cache-control": PRIVATE_CACHE_CONTROL } },
+    );
   } catch (error) {
-    return errorResponse(error);
+    return privateError(error);
   }
 }
 
@@ -114,6 +131,18 @@ export async function POST(request: NextRequest) {
     }
 
     const registration = sanitizeRegistration(body.registration);
+    const offers =
+      body.offers === undefined ? [] : sanitizeEventOffers(body.offers);
+    const visibility = sanitizeEventVisibility(body.visibility ?? "public");
+    const requestedUserIds = sanitizeAllowedUserIds(body.allowedUserIds ?? []);
+    const allowedUserIds =
+      visibility === "private" ? requestedUserIds : [];
+    if (visibility === "private" && allowedUserIds.length === 0) {
+      throw badRequest(
+        "invalid_allowlist",
+        "Private events require at least one allowed OnePass user ID",
+      );
+    }
 
     const { firestore } = getFirebaseAdmin();
     const event: Omit<AttendanceEvent, "id"> = {
@@ -121,6 +150,9 @@ export async function POST(request: NextRequest) {
       venue,
       status: "DRAFT",
       enabledModes,
+      visibility,
+      allowedUserIds,
+      offers,
       schedule: sanitizeSchedule(body.schedule),
       geofence: sanitizeGeofence(body.geofence),
       ...(registration ? { registration, registrationCount: 0 } : {}),
@@ -130,6 +162,8 @@ export async function POST(request: NextRequest) {
 
     let reference: DocumentReference;
     let created = true;
+    const auditReference = firestore.collection("auditLogs").doc();
+    const createdAt = new Date().toISOString();
     if (idempotencyKey) {
       const deterministicId = `evt_${createHash("sha256")
         .update(`${claims.sub}:${idempotencyKey}`)
@@ -140,6 +174,15 @@ export async function POST(request: NextRequest) {
         const existing = await transaction.get(reference);
         if (existing.exists) return false;
         transaction.set(reference, event);
+        transaction.create(auditReference, {
+          action: "event.created",
+          actorId: String(claims.sub),
+          actorRole: "admin",
+          targetType: "event",
+          targetId: reference.id,
+          details: { visibility, allowedUserIds, offers },
+          createdAt,
+        });
         return true;
       });
       if (!created) {
@@ -150,7 +193,19 @@ export async function POST(request: NextRequest) {
         );
       }
     } else {
-      reference = await firestore.collection("events").add(event);
+      reference = firestore.collection("events").doc();
+      const batch = firestore.batch();
+      batch.create(reference, event);
+      batch.create(auditReference, {
+        action: "event.created",
+        actorId: String(claims.sub),
+        actorRole: "admin",
+        targetType: "event",
+        targetId: reference.id,
+        details: { visibility, allowedUserIds, offers },
+        createdAt,
+      });
+      await batch.commit();
     }
 
     // Notifications never fail the operation that triggered them.
@@ -171,18 +226,25 @@ export async function POST(request: NextRequest) {
 
 export async function PATCH(request: NextRequest) {
   try {
-    await requireAdmin(bearerToken(request));
+    const actor = await requireAdmin(bearerToken(request));
     const body = await readJson<{
       id?: unknown;
       status?: unknown;
       registration?: unknown;
+      visibility?: unknown;
+      allowedUserIds?: unknown;
+      offers?: unknown;
     }>(request);
     const id = cleanString(body.id, 256);
     const status = STATUSES.includes(body.status as EventStatus)
       ? (body.status as EventStatus)
       : undefined;
     const registration = sanitizeRegistration(body.registration);
-    if (!id || (!status && !registration)) {
+    const offers =
+      body.offers === undefined ? undefined : sanitizeEventOffers(body.offers);
+    const accessRequested =
+      body.visibility !== undefined || body.allowedUserIds !== undefined;
+    if (!id || (!status && !registration && !accessRequested && !offers)) {
       throw badRequest(
         "invalid_request",
         "id plus a valid status and/or registration config are required",
@@ -194,7 +256,33 @@ export async function PATCH(request: NextRequest) {
     const current = await reference.get();
     if (!current.exists) throw notFound("Event not found");
 
-    await reference.update({
+    let accessUpdate: {
+      visibility?: "public" | "members" | "private";
+      allowedUserIds?: string[];
+    } = {};
+    if (accessRequested) {
+      const currentData = current.data() ?? {};
+      const visibility =
+        body.visibility === undefined
+          ? storedEventVisibility(currentData.visibility)
+          : sanitizeEventVisibility(body.visibility);
+      const requestedUserIds =
+        body.allowedUserIds === undefined
+          ? storedAllowedUserIds(currentData.allowedUserIds)
+          : sanitizeAllowedUserIds(body.allowedUserIds);
+      const allowedUserIds =
+        visibility === "private" ? requestedUserIds : [];
+      if (visibility === "private" && allowedUserIds.length === 0) {
+        throw badRequest(
+          "invalid_allowlist",
+          "Private events require at least one allowed OnePass user ID",
+        );
+      }
+      accessUpdate = { visibility, allowedUserIds };
+    }
+
+    const updatedAt = new Date().toISOString();
+    const updates = {
       ...(status ? { status } : {}),
       // Replacing the whole config; preserve the maintained counter.
       ...(registration
@@ -206,29 +294,47 @@ export async function PATCH(request: NextRequest) {
                 : 0,
           }
         : {}),
-      updatedAt: new Date().toISOString(),
+      ...accessUpdate,
+      ...(offers ? { offers } : {}),
+      updatedAt,
+    };
+    const batch = firestore.batch();
+    const auditReference = firestore.collection("auditLogs").doc();
+    batch.update(reference, updates);
+    batch.create(auditReference, {
+      action: "event.updated",
+      actorId: String(actor.sub),
+      actorRole: "admin",
+      targetType: "event",
+      targetId: id,
+      details: updates,
+      createdAt: updatedAt,
     });
+    await batch.commit();
 
+    const updatedVisibility =
+      accessUpdate.visibility ??
+      storedEventVisibility(current.get("visibility"));
     if (status === "OPEN" && current.get("status") !== "OPEN") {
-      // Broadcast to every connected member (notification.send consent +
-      // declared `attendance` category enforced by OnePass). The action
-      // deep-links to the member's full-page pass (?view=pass). The
-      // minute-precision dispatch id dedupes PATCH retries within the
-      // same minute while still allowing a later re-open to re-announce.
-      await dispatchAttendanceNotification({
-        dispatchId: `event-opened-${id}-${new Date().toISOString().slice(0, 16)}`,
-        audience: "all_members",
-        title: "An event is now open",
-        body: `${String(current.get("title") ?? "An attendance event")} at ${String(current.get("venue") ?? "TBA")} is accepting check-ins. Show your pass at the gate.`,
-        actionUrl: "/?view=pass",
-        actionLabel: "Show my pass",
-      });
+      if (updatedVisibility !== "private") {
+        // Broadcast only when the event is visible to the full audience.
+        await dispatchAttendanceNotification({
+          dispatchId: `event-opened-${id}-${new Date().toISOString().slice(0, 16)}`,
+          audience: "all_members",
+          title: "An event is now open",
+          body: `${String(current.get("title") ?? "An attendance event")} at ${String(current.get("venue") ?? "TBA")} is accepting check-ins. Show your pass at the gate.`,
+          actionUrl: "/?view=pass",
+          actionLabel: "Show my pass",
+        });
+      }
       await pushDashboardMetrics(firestore).catch(() => undefined);
     }
     return NextResponse.json({
       id,
       ...(status ? { status } : {}),
       ...(registration ? { registration } : {}),
+      ...accessUpdate,
+      ...(offers ? { offers } : {}),
     });
   } catch (error) {
     return errorResponse(error);
@@ -238,7 +344,7 @@ export async function PATCH(request: NextRequest) {
 /** Delete an event and its attendance records (admin only, explicit UI confirm). */
 export async function DELETE(request: NextRequest) {
   try {
-    await requireAdmin(bearerToken(request));
+    const actor = await requireAdmin(bearerToken(request));
     const id = cleanString(request.nextUrl.searchParams.get("id"), 256);
     if (!id) throw badRequest("invalid_request", "id query parameter is required");
 
@@ -255,11 +361,30 @@ export async function DELETE(request: NextRequest) {
 
     const attendance = await reference.collection("attendance").get();
     const registrations = await reference.collection("registrations").get();
-    const children = [...attendance.docs, ...registrations.docs];
+    const offerRedemptions = await reference.collection("offerRedemptions").get();
+    const banner = await firestore.collection("event_banners").doc(id).get();
+    const children = [
+      ...attendance.docs,
+      ...registrations.docs,
+      ...offerRedemptions.docs,
+      ...(banner.exists ? [banner] : []),
+    ];
     for (let i = 0; i < children.length; i += 400) {
       const batch = firestore.batch();
       children.slice(i, i + 400).forEach((doc) => batch.delete(doc.ref));
-      if (i + 400 >= children.length) batch.delete(reference);
+      if (i + 400 >= children.length) {
+        batch.delete(reference);
+        if (banner.exists) {
+          batch.create(firestore.collection("auditLogs").doc(), {
+            action: "event_banner.deleted_with_event",
+            actorId: String(actor.sub),
+            actorRole: "admin",
+            targetType: "event_banner",
+            targetId: id,
+            createdAt: new Date().toISOString(),
+          });
+        }
+      }
       await batch.commit();
     }
     if (children.length === 0) await reference.delete();
@@ -269,6 +394,8 @@ export async function DELETE(request: NextRequest) {
       id,
       deletedAttendance: attendance.size,
       deletedRegistrations: registrations.size,
+      deletedOfferRedemptions: offerRedemptions.size,
+      deletedBanner: banner.exists,
     });
   } catch (error) {
     return errorResponse(error);

@@ -3,9 +3,9 @@ import { cva, type VariantProps } from "class-variance-authority";
 
 import { cn } from "@/lib/utils";
 
-/** shadcn/ui Alert — Lyra preset (square). */
+/** Shared rounded alert surface. */
 const alertVariants = cva(
-  "relative w-full border px-4 py-3 text-sm [&>svg]:absolute [&>svg]:left-4 [&>svg]:top-3.5 [&>svg]:text-foreground [&>*:first-child]:pl-7",
+  "relative w-full rounded-2xl border px-4 py-3 text-sm [&>svg]:absolute [&>svg]:left-4 [&>svg]:top-3.5 [&>svg]:text-foreground [&>*:first-child]:pl-7",
   {
     variants: {
       variant: {

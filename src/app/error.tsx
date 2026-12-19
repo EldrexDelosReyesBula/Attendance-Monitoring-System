@@ -16,9 +16,9 @@ export default function ErrorPage({
         <div className="mx-auto flex max-w-5xl items-center gap-3 px-4 py-4 sm:px-6">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
-            src="https://eldrex.neocities.org/logo/inventory/logo-2.jpg"
+            src="https://ebula.neocities.org/onepass/app/ics-attendance-logo.webp"
             alt="ICS Attendance"
-            className="size-9 shrink-0 border border-white/15 object-cover"
+            className="size-9 shrink-0 rounded-2xl border border-white/15 object-cover"
           />
           <div className="min-w-0">
             <p className="truncate text-sm font-semibold">ICS Attendance</p>

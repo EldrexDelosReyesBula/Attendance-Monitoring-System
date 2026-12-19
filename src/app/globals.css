@@ -3,13 +3,9 @@
 
 @custom-variant dark (&:is(.dark *));
 
-/*
- * shadcn/ui — Lyra preset (radix-lyra: Neutral base, Phosphor icons,
- * JetBrains Mono). Lyra is boxy and sharp: zero radius everywhere.
- * Primary is overridden with the ICS institutional red.
- */
+/* ICS brand tokens */
 :root {
-  --radius: 0rem;
+  --radius: 0.9rem;
   --background: oklch(1 0 0);
   --foreground: oklch(0.145 0 0);
   --card: oklch(1 0 0);
@@ -78,10 +74,10 @@
 }
 
 @theme inline {
-  --radius-sm: 0rem;
-  --radius-md: 0rem;
-  --radius-lg: 0rem;
-  --radius-xl: 0rem;
+  --radius-sm: 0.55rem;
+  --radius-md: 0.85rem;
+  --radius-lg: 1.15rem;
+  --radius-xl: 1.65rem;
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -113,12 +109,99 @@
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
-  --font-sans: var(--font-lyra-sans);
+  --font-sans: var(--font-dm-sans);
+  --font-display: var(--font-space-grotesk);
   --font-mono: var(--font-lyra-mono);
 }
 
-/* Motion is intentionally minimal: a short fade on view change is
-   enough. Decorative looping animation was removed. */
+/* Shared glass surfaces, restrained motion, and clear interactive states. */
+.glass-panel {
+  border-color: rgba(255, 255, 255, 0.62);
+  background: rgba(255, 255, 255, 0.72);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.8),
+    0 18px 46px rgba(15, 23, 42, 0.08);
+  -webkit-backdrop-filter: blur(18px) saturate(145%);
+  backdrop-filter: blur(18px) saturate(145%);
+}
+
+.dark .glass-panel {
+  border-color: rgba(255, 255, 255, 0.15);
+  background: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.1),
+    rgba(255, 255, 255, 0.035) 58%,
+    rgba(255, 255, 255, 0.055)
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.025),
+    0 22px 55px rgba(0, 0, 0, 0.28);
+}
+
+.ticket-face {
+  background:
+    radial-gradient(120% 90% at 0% 0%, rgba(151, 27, 47, 0.3), transparent 62%),
+    linear-gradient(145deg, rgba(31, 31, 35, 0.96), rgba(12, 12, 15, 0.96));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.035),
+    0 24px 60px rgba(0, 0, 0, 0.4);
+  -webkit-backdrop-filter: blur(18px) saturate(145%);
+  backdrop-filter: blur(18px) saturate(145%);
+}
+
+.ticket-sheen {
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(70% 80% at 0% 0%, rgba(255, 255, 255, 0.16), transparent 72%),
+    linear-gradient(118deg, transparent 34%, rgba(255, 255, 255, 0.07) 49%, transparent 63%);
+}
+
+.ticket-stub {
+  transform-origin: left center;
+  transition:
+    transform 420ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    filter 420ms ease,
+    opacity 420ms ease;
+}
+
+.ticket-stub.is-torn {
+  transform: translate3d(14%, -3%, 18px) rotateZ(4deg);
+  filter: drop-shadow(0 16px 12px rgba(0, 0, 0, 0.32));
+}
+
+.ticket-scene {
+  transition: transform 260ms ease, filter 260ms ease;
+  transform-style: preserve-3d;
+}
+
+.attendance-shell {
+  background-image: radial-gradient(
+    circle at 90% 0%,
+    rgba(151, 27, 47, 0.045),
+    transparent 34rem
+  );
+}
+
+.attendance-shell [class~="bg-card"]:not([class*="rounded-"]) {
+  border-radius: var(--radius-lg);
+}
+
+.attendance-shell input:not([class*="rounded-"]),
+.attendance-shell select:not([class*="rounded-"]),
+.attendance-shell textarea:not([class*="rounded-"]) {
+  border-radius: var(--radius-md);
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .ticket-scene:hover {
+    transform: translateY(-3px) rotateX(1deg);
+  }
+}
+
 @keyframes lyra-fade {
   from {
     opacity: 0;
@@ -146,17 +229,24 @@
   gap: 0.625rem;
   height: 44px;
   padding: 0 1.25rem;
-  font-family: "DM Sans", "Space Grotesk", "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-family: var(--font-dm-sans), sans-serif;
   font-size: 0.9375rem;
   font-weight: 600;
   line-height: 1;
-  text-decoration: none;
-  border-radius: 4px;
-  border: 1px solid transparent;
+  text-decoration: none !important;
+  border-radius: 0.9rem;
+  border: 1px solid rgba(255, 255, 255, 0.24);
   cursor: pointer;
   user-select: none;
   box-sizing: border-box;
-  transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 8px 22px rgba(97, 13, 27, 0.28);
+  transition:
+    background-color 0.18s ease,
+    border-color 0.18s ease,
+    box-shadow 0.18s ease,
+    transform 0.18s ease;
 }
 
 .onepass-btn img {
@@ -168,22 +258,32 @@
 }
 
 .onepass-btn--crimson {
-  background-color: #8c1d27;
+  background: linear-gradient(145deg, #a32637, #7d1422);
   color: #ffffff;
 }
 
 .onepass-btn--crimson:hover {
-  background-color: #731720;
+  background: linear-gradient(145deg, #ae2d3e, #8b1928);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.26),
+    0 12px 26px rgba(97, 13, 27, 0.35);
+  transform: translateY(-1px);
 }
 
 .onepass-btn--crimson:active {
-  background-color: #5c1219;
+  background: #701420;
+  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.22);
   transform: translateY(1px);
 }
 
 .onepass-btn--crimson:focus-visible {
-  outline: 2px solid #8c1d27;
-  outline-offset: 2px;
+  outline: 3px solid rgba(255, 255, 255, 0.9);
+  outline-offset: 3px;
+}
+
+.onepass-btn[aria-disabled="true"] {
+  cursor: wait;
+  opacity: 0.88;
 }
 
 /* White treatment for the crimson logo mark on the crimson button */
@@ -209,6 +309,14 @@
   * {
     @apply border-border outline-ring/50;
   }
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6 {
+    font-family: var(--font-space-grotesk), sans-serif;
+  }
   body {
     @apply bg-background text-foreground font-sans antialiased;
   }
@@ -218,5 +326,113 @@
   a:focus-visible {
     outline: 2px solid var(--ring);
     outline-offset: 2px;
+  }
+  button,
+  a[href] {
+    -webkit-tap-highlight-color: transparent;
+  }
+  a[href]:not(.onepass-btn) {
+    text-decoration-color: transparent;
+    text-underline-offset: 0.22em;
+    transition: color 160ms ease, text-decoration-color 160ms ease;
+  }
+  a[href]:not(.onepass-btn):hover {
+    text-decoration-line: underline;
+    text-decoration-color: currentColor;
+  }
+  button:not([class*="rounded-"]) {
+    border-radius: var(--radius-md);
+  }
+  input:not([class*="rounded-"]),
+  select:not([class*="rounded-"]),
+  textarea:not([class*="rounded-"]) {
+    border-radius: var(--radius-md);
+  }
+}
+
+@page {
+  size: A4 portrait;
+  margin: 12mm 14mm;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
+
+@media print {
+  html,
+  body {
+    background: #fff !important;
+    color: #000 !important;
+  }
+
+  body * {
+    visibility: hidden !important;
+  }
+
+  .attendance-report-overlay,
+  .attendance-report-overlay * {
+    visibility: visible !important;
+  }
+
+  .attendance-report-overlay {
+    position: absolute !important;
+    inset: 0 auto auto 0 !important;
+    display: block !important;
+    padding: 0 !important;
+    background: #fff !important;
+  }
+
+  .attendance-report-dialog {
+    position: static !important;
+    width: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    color: #000 !important;
+    background: #fff !important;
+    box-shadow: none !important;
+  }
+
+  .attendance-report-dialog > div:first-child,
+  .attendance-report-dialog .no-print {
+    display: none !important;
+  }
+
+  .a4-report-sheet {
+    width: 100%;
+    color: #000 !important;
+    background: #fff !important;
+  }
+
+  .a4-report-sheet thead {
+    display: table-header-group;
+  }
+
+  .a4-report-sheet tr,
+  .a4-other-details,
+  .a4-report-footer {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .a4-report-sheet th,
+  .a4-report-sheet td {
+    padding: 2mm 1mm !important;
+    color: #000 !important;
+    background: #fff !important;
+  }
+
+  .draft-report-badge {
+    color: #000 !important;
+    border-color: #000 !important;
   }
 }

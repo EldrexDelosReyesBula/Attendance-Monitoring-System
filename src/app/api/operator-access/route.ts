@@ -29,13 +29,21 @@ export async function GET(request: NextRequest) {
     }
 
     const access = await fetchOperatorAccess(token, resourceId);
+    const startsAt = access.startsAt ? Date.parse(access.startsAt) : null;
+    const expiresAt = access.expiresAt ? Date.parse(access.expiresAt) : null;
+    const inSchedule =
+      (startsAt === null || (Number.isFinite(startsAt) && Date.now() >= startsAt)) &&
+      (expiresAt === null || (Number.isFinite(expiresAt) && Date.now() < expiresAt));
     return NextResponse.json({
       active: access.active,
       is_operator: access.active,
+      status: access.status ?? (access.active ? "active" : "inactive"),
       role: access.role ?? null,
       expires_at: access.expiresAt ?? null,
+      starts_at: access.startsAt ?? null,
       permissions: access.permissions,
-      can_check_in: access.active && hasCheckinPermission(access.permissions),
+      can_check_in:
+        access.active && inSchedule && hasCheckinPermission(access.permissions),
       scope_missing: access.scopeMissing,
       resource_type: resourceType,
       resource_id: resourceId,

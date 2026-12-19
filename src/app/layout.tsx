@@ -1,27 +1,29 @@
 import type { Metadata, Viewport } from "next";
-import { JetBrains_Mono } from "next/font/google";
+import { DM_Sans, JetBrains_Mono, Space_Grotesk } from "next/font/google";
 import "./globals.css";
 
-/**
- * shadcn/ui Lyra preset pairing: JetBrains Mono everywhere
- * (boxy, sharp, terminal-like). See components.json.
- */
-const lyraMono = JetBrains_Mono({
+const dmSans = DM_Sans({
+  variable: "--font-dm-sans",
+  subsets: ["latin"],
+  weight: ["400", "500", "600", "700"],
+});
+
+const spaceGrotesk = Space_Grotesk({
+  variable: "--font-space-grotesk",
+  subsets: ["latin"],
+  weight: ["400", "500", "600", "700"],
+});
+
+const jetBrainsMono = JetBrains_Mono({
   variable: "--font-lyra-mono",
   subsets: ["latin"],
   weight: ["400", "500", "600", "700", "800"],
 });
 
-const lyraSans = JetBrains_Mono({
-  variable: "--font-lyra-sans",
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700", "800"],
-});
-
-const LOGO_URL = "https://eldrex.neocities.org/logo/inventory/logo-2.jpg";
+const LOGO_URL = "https://ebula.neocities.org/onepass/app/ics-attendance-logo.webp";
 const SITE_URL = "https://ics-attendance.vercel.app";
 const DESCRIPTION =
-  "ICS Attendance Monitoring System — OnePass single sign-on event attendance for the Integrated Computer Society at Navotas Polytechnic College. Administrators create events, designated OnePass tool operators scan verified member QR codes, and every check-in is tied to a real event record. RA 10173 privacy-first.";
+  "ICS Attendance Monitoring System — OnePass single sign-on event attendance for the Integrated Computer Society at Navotas Polytechnic College. Administrators create events, designated OnePass tool operators scan verified member QR codes, and check-ins are tied to event records.";
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
@@ -101,7 +103,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
       lang="en"
-      className={`${lyraSans.variable} ${lyraMono.variable} h-full antialiased`}
+      className={`${dmSans.variable} ${spaceGrotesk.variable} ${jetBrainsMono.variable} h-full antialiased`}
     >
       <body className="min-h-full flex flex-col">{children}</body>
     </html>

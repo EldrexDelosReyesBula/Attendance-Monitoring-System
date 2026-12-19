@@ -10,6 +10,8 @@ import {
 import { requireAdmin } from "@/lib/server/onepass-auth";
 import { isSafeEventId } from "@/lib/server/registration";
 
+const PRIVATE_CACHE_CONTROL = "private, no-store";
+
 /** GET ?eventId=… → registrants for one event (admin only). */
 export async function GET(request: NextRequest) {
   await connection();
@@ -51,8 +53,13 @@ export async function GET(request: NextRequest) {
       (entry) => entry.status === "registered",
     ).length;
 
-    return NextResponse.json({ eventId, registeredCount, registrations });
+    return NextResponse.json(
+      { eventId, registeredCount, registrations },
+      { headers: { "cache-control": PRIVATE_CACHE_CONTROL } },
+    );
   } catch (error) {
-    return errorResponse(error);
+    const response = errorResponse(error);
+    response.headers.set("cache-control", PRIVATE_CACHE_CONTROL);
+    return response;
   }
 }

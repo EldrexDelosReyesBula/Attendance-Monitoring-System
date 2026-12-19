@@ -11,6 +11,11 @@ import {
   unauthorized,
 } from "@/lib/server/http";
 import { verifyOnePassToken } from "@/lib/server/onepass-auth";
+import { assertEventVisibleToUser } from "@/lib/server/event-visibility";
+import {
+  offerRedemptionId,
+  storedEventOffers,
+} from "@/lib/server/event-offers";
 import {
   isSafeEventId,
   registrationState,
@@ -59,6 +64,9 @@ export async function GET(request: NextRequest) {
     const claims = await requireClaims(request);
     const eventId = eventIdFrom(request.nextUrl.searchParams.get("eventId"));
     const { firestore } = getFirebaseAdmin();
+    const event = await firestore.doc(`events/${eventId}`).get();
+    if (!event.exists) throw notFound("Event not found");
+    assertEventVisibleToUser(event.data() ?? {}, claims);
     const snap = await firestore
       .doc(`events/${eventId}/registrations/${String(claims.sub)}`)
       .get();
@@ -69,6 +77,9 @@ export async function GET(request: NextRequest) {
       registered: true,
       eventId,
       phase: typeof snap.get("phase") === "string" ? snap.get("phase") : null,
+      offerIds: Array.isArray(snap.get("offerIds"))
+        ? snap.get("offerIds").filter((id: unknown): id is string => typeof id === "string")
+        : [],
       registeredAt: snap.get("registeredAt") ?? null,
     });
   } catch (error) {
@@ -80,14 +91,36 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   try {
     const claims = await requireClaims(request);
-    const body = await readJson<{ eventId?: unknown }>(request);
+    const body = await readJson<{ eventId?: unknown; offerIds?: unknown }>(request);
     const eventId = eventIdFrom(body.eventId);
     const memberId = String(claims.sub);
+    const requestedOfferIds = Array.isArray(body.offerIds)
+      ? body.offerIds
+      : body.offerIds === undefined
+        ? []
+        : null;
+    if (
+      requestedOfferIds === null ||
+      requestedOfferIds.length > 20 ||
+      requestedOfferIds.some(
+        (id) => typeof id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(id),
+      ) ||
+      new Set(requestedOfferIds).size !== requestedOfferIds.length
+    ) {
+      throw badRequest("invalid_offers", "Selected offers are invalid");
+    }
+    const selectedOfferIds = requestedOfferIds.filter(
+      (id): id is string => typeof id === "string",
+    );
 
     const { firestore } = getFirebaseAdmin();
     const eventReference = firestore.doc(`events/${eventId}`);
     const eventSnapshot = await eventReference.get();
     if (!eventSnapshot.exists) throw notFound("Event not found");
+    assertEventVisibleToUser(eventSnapshot.data() ?? {}, claims);
+    if (eventSnapshot.get("status") === "CLOSED") {
+      throw conflict("event_closed", "Registration is unavailable because this event is closed");
+    }
 
     const config = storedRegistrationConfig(eventSnapshot.get("registration"));
     const state = registrationState(config);
@@ -104,13 +137,40 @@ export async function POST(request: NextRequest) {
         transaction.get(registrationReference),
       ]);
       if (!freshEvent.exists) throw notFound("Event not found");
+      assertEventVisibleToUser(freshEvent.data() ?? {}, claims);
+      if (freshEvent.get("status") === "CLOSED") {
+        throw conflict(
+          "event_closed",
+          "Registration is unavailable because this event is closed",
+        );
+      }
       const freshConfig = storedRegistrationConfig(
         freshEvent.get("registration"),
       );
       const freshState = registrationState(freshConfig);
       if (freshState !== "open") throw stateError(freshState, freshConfig.opensAt);
       if (existing.exists && existing.get("status") === "registered") {
-        return "already_registered" as const;
+        return {
+          status: "already_registered" as const,
+          offerIds: Array.isArray(existing.get("offerIds"))
+            ? existing.get("offerIds").filter((id: unknown): id is string => typeof id === "string")
+            : [],
+        };
+      }
+      const offers = storedEventOffers(freshEvent.get("offers"));
+      const offersById = new Map(offers.map((offer) => [offer.id, offer]));
+      for (const offerId of selectedOfferIds) {
+        const offer = offersById.get(offerId);
+        if (
+          !offer ||
+          offer.status !== "OPEN" ||
+          (offer.expiresAt !== undefined && Date.now() >= Date.parse(offer.expiresAt))
+        ) {
+          throw conflict(
+            "offer_unavailable",
+            "One or more selected offers are no longer available",
+          );
+        }
       }
 
       const count =
@@ -137,7 +197,10 @@ export async function POST(request: NextRequest) {
             : null,
         studentId:
           typeof claims.student_id === "string" ? claims.student_id : null,
+        section:
+          typeof claims.section === "string" ? claims.section : null,
         status: "registered",
+        offerIds: selectedOfferIds,
         phase: freshConfig.label ?? null,
         registeredAt: now,
         updatedAt: now,
@@ -146,17 +209,18 @@ export async function POST(request: NextRequest) {
         registrationCount: count + 1,
         updatedAt: now,
       });
-      return "registered" as const;
+      return { status: "registered" as const, offerIds: selectedOfferIds };
     });
 
     return NextResponse.json(
       {
         registered: true,
-        alreadyRegistered: outcome === "already_registered",
+        alreadyRegistered: outcome.status === "already_registered",
         eventId,
+        offerIds: outcome.offerIds,
         phase: config.label ?? null,
       },
-      { status: outcome === "already_registered" ? 200 : 201 },
+      { status: outcome.status === "already_registered" ? 200 : 201 },
     );
   } catch (error) {
     return errorResponse(error);
@@ -183,6 +247,25 @@ export async function DELETE(request: NextRequest) {
         transaction.get(registrationReference),
       ]);
       if (!existing.exists || existing.get("status") !== "registered") return;
+      const rawOfferIds = existing.get("offerIds");
+      const offerIds: string[] = Array.isArray(rawOfferIds)
+        ? rawOfferIds.filter((id: unknown): id is string => typeof id === "string")
+        : [];
+      const redemptionSnapshots = await Promise.all(
+        offerIds.map((offerId) =>
+          transaction.get(
+            eventReference
+              .collection("offerRedemptions")
+              .doc(offerRedemptionId(offerId, memberId)),
+          ),
+        ),
+      );
+      if (redemptionSnapshots.some((snapshot) => snapshot.exists)) {
+        throw conflict(
+          "offer_already_redeemed",
+          "This ticket cannot be cancelled after an included offer has been redeemed",
+        );
+      }
       transaction.update(registrationReference, {
         status: "cancelled",
         cancelledAt: now,

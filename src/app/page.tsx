@@ -1,16 +1,15 @@
 import { cookies } from "next/headers";
-import Link from "next/link";
 import { redirect } from "next/navigation";
-import { WarningCircle } from "@phosphor-icons/react/dist/ssr";
 import { Suspense } from "react";
 
 import { AdminShellInit } from "@/components/adminshell-init";
+import { AuthErrorBanner } from "@/components/auth-error-banner";
 import { AttendanceShell } from "@/components/attendance-shell";
 import { EventTicket } from "@/components/event-ticket";
 import { OnePassButton } from "@/components/onepass-button";
-import { PhysicsFooter } from "@/components/physics-footer";
+import { PublicBannerFeed } from "@/components/public-banner-feed";
+import { Footer } from "@/components/ui/footer";
 import { SilentSsoInit } from "@/components/silent-sso-init";
-import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { getFirebaseAdmin } from "@/lib/server/firebase-admin";
@@ -66,7 +65,7 @@ const AUTH_ERROR_MESSAGES: Record<string, string> = {
   session_expired:
     "Your OnePass session expired and could not be refreshed. Please sign in again.",
   onepass_unavailable:
-    "OnePass could not be reached just now (it may be waking up). Your session was kept — please try again in a few seconds.",
+    "OnePass is unavailable right now.",
   account_inactive:
     "This OnePass account is not active. Please contact an ICS administrator or sign in with a different account.",
   redirect_uri_mismatch:
@@ -256,7 +255,6 @@ function LandingPage({
       ? ` Tried: ${expectedRedirectUri}. Register it in the OnePass Console, or use production.`
       : "";
   const errorMessage = baseMessage ? baseMessage + redirectHint : undefined;
-  const isUnavailable = authError === "onepass_unavailable";
   const selfCheckinReturnTo = selfCheckinEventId && selfCheckinToken
     ? `/?checkin=${encodeURIComponent(selfCheckinEventId)}&token=${encodeURIComponent(selfCheckinToken)}`
     : null;
@@ -300,55 +298,34 @@ function LandingPage({
           }
         />
       )}
-      <header className="border-b border-white/10">
+      <header className="sticky top-0 z-30 border-b border-white/10 bg-neutral-950/75 backdrop-blur-xl">
         <div className="mx-auto flex max-w-5xl items-center justify-between gap-3 px-4 py-4 sm:px-6">
           <div className="flex min-w-0 items-center gap-3">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
-              src="https://eldrex.neocities.org/logo/inventory/logo-2.jpg"
+              src="https://ebula.neocities.org/onepass/app/ics-attendance-logo.webp"
               alt="ICS Attendance"
-              className="size-9 shrink-0 border border-white/15 object-cover"
+              className="size-9 shrink-0 rounded-2xl border border-white/15 object-cover"
             />
             <div className="min-w-0">
               <p className="truncate text-sm font-semibold">ICS Attendance</p>
-              <p className="hidden text-[10px] font-semibold uppercase tracking-[0.2em] text-neutral-500 min-[420px]:block">
-                Powered by OnePass
-              </p>
             </div>
           </div>
           {/* No prompt=… here: OnePass reuses its session silently when one
               exists, and shows its account picker only when needed. */}
-          <OnePassButton />
+          <OnePassButton label="Sign in" />
         </div>
       </header>
 
       {errorMessage && (
-        <div className="mx-auto max-w-5xl px-4 pt-6 sm:px-6">
-          <Alert
-            variant="destructive"
-            className="border-red-400/40 bg-red-500/10 text-red-100"
-          >
-            <WarningCircle size={18} className="text-red-300" />
-            <AlertDescription role="alert">{errorMessage}</AlertDescription>
-          </Alert>
-          {isUnavailable && (
-            <p className="mt-2 text-xs text-neutral-400">
-              Still signed in with OnePass?{" "}
-              <Link href="/" className="underline underline-offset-4">
-                Reload this page
-              </Link>{" "}
-              or{" "}
-              <a href="/api/auth/onepass/start" className="underline underline-offset-4">
-                try signing in again
-              </a>
-              .
-            </p>
-          )}
-        </div>
+        <AuthErrorBanner
+          message={errorMessage}
+          canRetry={authError === "onepass_unavailable"}
+        />
       )}
 
       {inviteEvent && (
-        <div className="mx-auto max-w-5xl px-4 pt-8 sm:px-6">
+        <div         className="mx-auto max-w-5xl px-4 pt-6 sm:px-6 sm:pt-8">
           <Card className="border-l-4 border-l-emerald-500 bg-neutral-900 text-neutral-50">
             <CardContent className="flex flex-wrap items-center gap-4 p-5">
               <div className="min-w-0 flex-1">
@@ -371,7 +348,7 @@ function LandingPage({
       )}
 
       {selfCheckinReturnTo && (
-        <div className="mx-auto max-w-5xl px-4 pt-8 sm:px-6">
+        <div         className="mx-auto max-w-5xl px-4 pt-6 sm:px-6 sm:pt-8">
           <Card className="border-l-4 border-l-red-500 bg-neutral-900 text-neutral-50">
             <CardContent className="flex flex-wrap items-center gap-4 p-5">
               <div className="min-w-0 flex-1">
@@ -395,17 +372,13 @@ function LandingPage({
         />
         <div className="absolute inset-0 -z-10 bg-gradient-to-b from-neutral-950/85 via-neutral-950/70 to-neutral-950" />
         <div className="absolute inset-0 -z-10 bg-gradient-to-r from-neutral-950/60 via-transparent to-transparent" />
-        <div className="mx-auto grid max-w-6xl grid-cols-[minmax(0,1fr)] items-center gap-10 px-4 py-16 sm:px-6 sm:py-20 lg:grid-cols-[1.05fr_.95fr] lg:gap-16 lg:px-10 lg:py-24">
+        <div className="mx-auto grid max-w-6xl grid-cols-[minmax(0,1fr)] items-center gap-8 px-4 py-12 sm:gap-10 sm:px-6 sm:py-18 lg:grid-cols-[1.05fr_.95fr] lg:gap-16 lg:px-10 lg:py-24">
           <div className="min-w-0 self-center">
-            <p className="mb-5 text-[11px] font-bold uppercase tracking-[0.28em] text-red-300 sm:text-xs">
-              Campus operations platform
-            </p>
-            <h1 className="max-w-3xl text-4xl font-bold leading-[1.08] tracking-tight sm:text-5xl">
-              Attendance operations, built for trusted campus events.
+            <h1 className="max-w-3xl text-[clamp(2.15rem,8vw,3.5rem)] font-bold leading-[1.04] tracking-[-0.045em]">
+              Verified attendance for every ICS event.
             </h1>
-            <p className="mt-6 max-w-xl text-base leading-7 text-neutral-300 sm:mt-7 sm:text-lg sm:leading-8">
-              OnePass sign-in. Verified operators. QR check-in, recorded
-              instantly.
+            <p className="mt-5 max-w-xl text-base leading-7 text-neutral-300 sm:mt-6 sm:text-lg sm:leading-8">
+              Register, check in, and manage event records with OnePass.
             </p>
             <div className="mt-8 flex flex-col gap-3 sm:flex-row sm:flex-wrap">
               <OnePassButton className="w-full justify-center sm:w-auto" />
@@ -422,17 +395,16 @@ function LandingPage({
             <EventTicket
               title="Freshers Orientation"
               holderName="ICS Member"
-              memberNumber="OP-26-M-000001"
-              meta="Main Hall · QR check-in"
-              qrValue="https://ics-attendance.vercel.app"
+              meta="Sample pass"
+              preview
             />
           </div>
         </div>
       </section>
 
-      <section className="border-t border-white/10">
+      <section id="how-check-in-works" className="border-t border-white/10">
         <div className="mx-auto max-w-5xl px-4 py-12 sm:px-6 sm:py-16">
-          <h2 className="text-xl font-bold tracking-tight sm:text-2xl">How check-in works</h2>
+          <h2 className="text-xl font-bold tracking-tight sm:text-2xl">How it works</h2>
           <ol className="mt-8 grid gap-8 sm:grid-cols-3 sm:gap-10">
             {[
               {
@@ -461,13 +433,9 @@ function LandingPage({
         </div>
       </section>
 
-      <footer className="border-t border-white/10">
-        <PhysicsFooter />
-        <div className="mx-auto flex max-w-5xl flex-col gap-1.5 px-4 py-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] text-xs text-neutral-500 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-          <p>ICS Attendance · Integrated Computer Society, Navotas Polytechnic College</p>
-          <p>Powered by OnePass</p>
-        </div>
-      </footer>
+      <PublicBannerFeed />
+
+      <Footer />
     </main>
   );
 }

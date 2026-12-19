@@ -53,6 +53,11 @@ Vercel for production) and fill in:
    notifications are used: without it OnePass rejects `admins`-audience
    sends with `403 admin_tool_required`, even when
    `admin.notification.send` is approved.
+7. **Neocities media uploads** (optional): set server-only
+   `NEOCITIES_API_KEY` and `NEOCITIES_SITE` to enable reusable print-header
+   and event-cover uploads. `NEOCITIES_PATH_PREFIX` is optional and defaults
+   to `attendance`; it controls the site-relative media folder. The upload
+   key is never sent to the browser.
 
 Never place `ONEPASS_OIDC_CLIENT_SECRET`, Firebase Admin credentials, or
 bearer tokens in `NEXT_PUBLIC_*` variables or browser code.
@@ -120,15 +125,52 @@ tool-wide) — checked live on every check-in via
   member and acknowledge + confirm completion with OnePass.
 - `GET /api/notifications` — administrator-only recent dispatch outcomes.
 - `GET/POST/PATCH /api/admin/events` — administrator-only event management.
-  Create validates title/venue/enabledModes; PATCH returns 404 for unknown
-  events; `present` counts use Firestore aggregation.
+  Create validates title/venue/enabledModes and stores `visibility` plus
+  `allowedUserIds`; PATCH can update access policy and event offers. Visibility
+  supports authenticated (`public`/`AUTHENTICATED`), member-scoped
+  (`members`/`ORG_SCOPED`), allowlisted (`private`), and administrator-only
+  (`admin`/`ADMIN_ONLY`) events. These policies are enforced server-side for
+  details, registration, invite redemption, and check-in. `present` counts use
+  Firestore aggregation.
+- `GET /api/event-banners` — unauthenticated, public-only metadata projection
+  for published banners. It returns no attendance, registration, allowlist,
+  geofence, or member profile fields and is the only public endpoint with a
+  short public cache (`max-age=60`).
+- `GET/POST/PATCH /api/admin/event-banners` — administrator-only banner
+  lifecycle controls stored in Firestore `event_banners` (one document per
+  event), including publication windows, event dates, audience hints, image,
+  pinning, and ordering. Publish/edit/unpublish/archive/schedule changes are
+  recorded in `auditLogs`.
+- `GET /api/events/[eventId]/details` — authenticated OnePass event detail
+  endpoint with `private, no-store`; it enforces event visibility and returns
+  attendance counts and recent participant names only to administrators or
+  active event operators. `GET /events/[eventId]` redirects unsigned visitors
+  through OnePass and returns to the validated event path.
+- Event offers are pass entitlements: members select open offers when
+  registering, and the selected IDs are stored on their registration. Each
+  offer is limited to one redemption per member and can have an expiry. The
+  operator redemption path checks the live event, allowlist, registration,
+  selected entitlement, offer status/expiry, and duplicate redemption in one
+  Firestore transaction, then writes an audit entry. Paid receipt/collection
+  is not implemented yet; do not treat these offers as paid items.
+- `GET /api/admin/events/report` — administrator-only A4 attendance report
+  data; official reports require a closed event, while `preview=1` marks
+  non-closed event output as a draft.
+- `GET/POST/PATCH /api/admin/print-headers` — administrator-only reusable
+  report headers and active-header selection.
+- `POST /api/upload/neocities` — administrator-only, server-to-server media
+  upload. Accepts bounded PNG/WebP/JPEG files; Neocities credentials stay
+  server-side.
 - `GET /api/operator/events` — any authenticated user; minimal list of OPEN
   events for non-admin operators.
 - `POST /api/checkin` — event-scoped OnePass operator (or admin) token;
   verifies the event exists, is OPEN, and has QR check-in enabled, then
   calls the OnePass QR verifier (`ONEPASS_QR_VERIFIER_URL`, default
   `{issuer}/api/v1/verify/organizer`) and writes attendance in a Firestore
-  transaction that rejects duplicates (409).
+  transaction that rejects duplicates (409). The verifier returns the
+  member's OnePass `sub` for allowlist and registration checks. With `offerId`, it performs
+  the separate, atomic one-time redemption flow for an offer on the member's
+  selected event pass.
 - `GET /api/operator-access` — authenticated proxy to OnePass operator
   permission checks (`resource_type` + `resource_id` required).
 - `POST /api/notifications` — administrator-only authorization; sends
@@ -304,7 +346,15 @@ admins must type a role name manually.
 ## Check-in enforcement
 
 - `POST /api/checkin` is the operator QR path. It verifies the QR with OnePass before writing attendance.
+- The same route accepts an optional `offerId` to redeem an included offer.
+  This does not create an attendance row; it requires an active registration
+  that selected the offer and records a unique redemption plus audit entry.
+- Event-offer redemption is currently free/pass-included only. Paid receipts,
+  payment status, and Treasurer settlement must be implemented before using
+  offers for paid goods or services.
 - `POST /api/admin/events/checkin-link` creates a signed, short-lived self-check-in token for an open event with `URL_SELF_CHECKIN` enabled. The HMAC secret is server-only.
 - `POST /api/checkin/self` requires the signed-in member's OnePass token and enforces event status, registration, duplicate protection, and strict/advisory geofence policy. Raw coordinates are never stored.
 - `POST /api/admin/checkin` records a manual admin check-in only when `MANUAL_ADMIN` is enabled and stores the reason in an event audit subcollection.
 - `GET /api/admin/events/export?eventId=...&format=csv` downloads a protected CSV attendance export. It never exposes private member profile fields.
+- Deleting a non-open event also removes its public banner, preventing a
+  published banner from outliving its event.

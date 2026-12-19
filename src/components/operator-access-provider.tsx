@@ -23,8 +23,8 @@ import { apiFetch } from "@/lib/api-client";
  *     memory so switching tabs never re-shows the verification screen;
  *   - short-interval revalidation of the selected event + periodic refresh
  *     of all tracked events, plus refresh on focus / tab-visible / online;
- *   - a local expiry timer per assignment so access flips to expired the
- *     instant `expires_at` passes, even while the page stays open.
+ *   - a local schedule timer per assignment so access starts at `starts_at`
+ *     and flips to expired the instant `expires_at` passes.
  *
  * This is strictly UX. Every write still calls requireOperator() /
  * requireAdmin() server-side, which re-checks OnePass live.
@@ -32,12 +32,14 @@ import { apiFetch } from "@/lib/api-client";
 
 type RawOperatorAccess = {
   active?: boolean;
+  status?: string;
   permissions?: unknown;
   can_check_in?: boolean;
   scope_missing?: boolean;
   hint?: string;
   message?: string;
   role?: string | null;
+  starts_at?: string | null;
   expires_at?: string | null;
 };
 
@@ -45,6 +47,7 @@ export type OperatorDenialReason =
   | "not_assigned"
   | "scope_missing"
   | "missing_permission"
+  | "upcoming"
   | "revoked"
   | "expired"
   | "error"
@@ -52,12 +55,14 @@ export type OperatorDenialReason =
 
 export type EventOperatorAccess = {
   eventId: string;
-  status: "checking" | "allowed" | "denied" | "expired";
+  status: "checking" | "allowed" | "denied" | "upcoming" | "expired";
   active: boolean;
   canCheckIn: boolean;
   permissions: string[];
   scopeMissing: boolean;
   role: string | null;
+  /** Assignment start in epoch milliseconds, when OnePass reports one. */
+  startsAt: number | null;
   /** Assignment expiry in epoch milliseconds, when OnePass reports one. */
   expiresAt: number | null;
   reason: OperatorDenialReason;
@@ -80,6 +85,10 @@ export type OperatorAccessContextValue = {
 
 const EXPIRED_MESSAGE =
   "Your operator assignment for this event has expired. Ask an ICS administrator for a new assignment.";
+const SHIFT_ENDED_MESSAGE =
+  "Your scheduled operator shift has ended—you’re back in Member view.";
+const UPCOMING_MESSAGE =
+  "Your scheduled operator assignment has not started yet.";
 const REVOKED_MESSAGE =
   "Your operator access for this event was revoked by an administrator.";
 const SCOPE_MISSING_MESSAGE =
@@ -96,6 +105,7 @@ function checkingRecord(eventId: string): EventOperatorAccess {
     permissions: [],
     scopeMissing: false,
     role: null,
+    startsAt: null,
     expiresAt: null,
     reason: null,
     message: "Verifying your OnePass operator access…",
@@ -247,6 +257,7 @@ export function useOperatorAccessSession({
               permissions: [],
               scopeMissing: false,
               role: null,
+              startsAt: null,
               expiresAt: null,
               reason: "revoked",
               message,
@@ -276,24 +287,41 @@ export function useOperatorAccessSession({
             );
           }
 
+          const parsedStart =
+            typeof payload.starts_at === "string" && payload.starts_at
+              ? Date.parse(payload.starts_at)
+              : NaN;
+          const startsAt = Number.isFinite(parsedStart) ? parsedStart : null;
           const parsedExpiry =
             typeof payload.expires_at === "string" && payload.expires_at
               ? Date.parse(payload.expires_at)
               : NaN;
           const expiresAt = Number.isFinite(parsedExpiry) ? parsedExpiry : null;
           const now = Date.now();
+          const isUpcoming = startsAt !== null && now < startsAt;
           const isExpired = expiresAt !== null && now >= expiresAt;
+          const assignmentActive =
+            typeof payload.status === "string"
+              ? payload.status.toLowerCase() === "active"
+              : payload.active === true;
           const eventScopeMissing = payload.scope_missing === true;
           const permissions = Array.isArray(payload.permissions)
             ? payload.permissions.filter((p): p is string => typeof p === "string")
             : [];
-          const canCheckIn = payload.can_check_in === true && !isExpired;
+          const canCheckIn =
+            payload.can_check_in === true &&
+            assignmentActive &&
+            !isUpcoming &&
+            !isExpired;
           if (canCheckIn) everAllowedRef.current.add(eventId);
 
           let reason: OperatorDenialReason = null;
           let message: string;
           if (canCheckIn) {
             message = `Operator permission confirmed${permissions.length ? ` (${permissions.join(", ")})` : ""}.`;
+          } else if (isUpcoming) {
+            reason = "upcoming";
+            message = UPCOMING_MESSAGE;
           } else if (eventScopeMissing) {
             reason = "scope_missing";
             message = SCOPE_MISSING_MESSAGE;
@@ -317,12 +345,19 @@ export function useOperatorAccessSession({
 
           commitRecord(eventId, {
             eventId,
-            status: canCheckIn ? "allowed" : isExpired ? "expired" : "denied",
-            active: payload.active === true && !isExpired,
+            status: canCheckIn
+              ? "allowed"
+              : isUpcoming
+                ? "upcoming"
+                : isExpired
+                  ? "expired"
+                  : "denied",
+            active: assignmentActive && !isUpcoming && !isExpired,
             canCheckIn,
             permissions,
             scopeMissing: eventScopeMissing,
             role: typeof payload.role === "string" && payload.role ? payload.role : null,
+            startsAt,
             expiresAt,
             reason,
             message,
@@ -341,6 +376,7 @@ export function useOperatorAccessSession({
             permissions: [],
             scopeMissing: false,
             role: null,
+            startsAt: null,
             expiresAt: null,
             reason: "error",
             message: VERIFY_ERROR_MESSAGE,
@@ -444,18 +480,36 @@ export function useOperatorAccessSession({
   useEffect(() => {
     if (isAdmin) return;
     const now = Date.now();
-    const due: string[] = [];
+    const dueToStart: string[] = [];
+    const dueToExpire: string[] = [];
     let soonest = Infinity;
     for (const record of Object.values(eventAccess)) {
-      if (record.status !== "allowed" || record.expiresAt === null) continue;
-      if (record.expiresAt <= now) due.push(record.eventId);
-      else if (record.expiresAt < soonest) soonest = record.expiresAt;
+      if (record.status === "upcoming" && record.startsAt !== null) {
+        if (record.startsAt <= now) dueToStart.push(record.eventId);
+        else if (record.startsAt < soonest) soonest = record.startsAt;
+      }
+      if (record.status === "allowed" && record.expiresAt !== null) {
+        if (record.expiresAt <= now) dueToExpire.push(record.eventId);
+        else if (record.expiresAt < soonest) soonest = record.expiresAt;
+      }
     }
 
-    const markExpired = (ids: string[]) => {
+    const markDue = (startIds: string[], expiredIds: string[]) => {
       const next = { ...recordsRef.current };
       let changed = false;
-      for (const id of ids) {
+      for (const id of startIds) {
+        const current = next[id];
+        if (!current || current.status !== "upcoming") continue;
+        next[id] = {
+          ...current,
+          status: "checking",
+          active: false,
+          canCheckIn: false,
+          message: "Your scheduled operator assignment is starting. Verifying access…",
+        };
+        changed = true;
+      }
+      for (const id of expiredIds) {
         const current = next[id];
         if (!current || current.status !== "allowed") continue;
         next[id] = {
@@ -464,7 +518,7 @@ export function useOperatorAccessSession({
           active: false,
           canCheckIn: false,
           reason: "expired",
-          message: EXPIRED_MESSAGE,
+          message: SHIFT_ENDED_MESSAGE,
         };
         changed = true;
       }
@@ -474,16 +528,25 @@ export function useOperatorAccessSession({
       }
     };
 
-    if (due.length > 0) {
-      markExpired(due);
-      for (const id of due) void refreshEvent(id);
+    if (dueToStart.length > 0 || dueToExpire.length > 0) {
+      markDue(dueToStart, dueToExpire);
+      for (const id of [...dueToStart, ...dueToExpire]) void refreshEvent(id);
       return;
     }
     if (!Number.isFinite(soonest)) return;
 
     const delay = Math.max(0, soonest - Date.now());
     const timer = window.setTimeout(() => {
-      const nowIds = Object.values(recordsRef.current)
+      const currentRecords = Object.values(recordsRef.current);
+      const startIds = currentRecords
+        .filter(
+          (record) =>
+            record.status === "upcoming" &&
+            record.startsAt !== null &&
+            record.startsAt <= Date.now(),
+        )
+        .map((record) => record.eventId);
+      const expiredIds = currentRecords
         .filter(
           (record) =>
             record.status === "allowed" &&
@@ -491,9 +554,9 @@ export function useOperatorAccessSession({
             record.expiresAt <= Date.now(),
         )
         .map((record) => record.eventId);
-      if (nowIds.length === 0) return;
-      markExpired(nowIds);
-      for (const id of nowIds) void refreshEvent(id);
+      if (startIds.length === 0 && expiredIds.length === 0) return;
+      markDue(startIds, expiredIds);
+      for (const id of [...startIds, ...expiredIds]) void refreshEvent(id);
     }, Math.min(delay, 2_147_483_647));
     return () => window.clearTimeout(timer);
   }, [eventAccess, isAdmin, refreshEvent]);

@@ -142,6 +142,11 @@ export async function requireAdmin(token: string | null): Promise<OnePassClaims>
 
 type OperatorAccessResponse = {
   active?: boolean;
+  status?: string;
+  starts_at?: string | null;
+  startsAt?: string | null;
+  expires_at?: string | null;
+  expiresAt?: string | null;
   permissions?: string[];
   [key: string]: unknown;
 };
@@ -153,9 +158,12 @@ export type OperatorAccess = {
   permissions: string[];
   /** True when OnePass said the token lacks the operator.access scope. */
   scopeMissing: boolean;
+  /** OnePass assignment state, when provided by its live access endpoint. */
+  status?: string;
   /** Soonest-expiring assignment's role label (docs: flat + data.role). */
   role?: string;
-  /** Soonest-expiring assignment's expiry, when reported. */
+  /** Assignment schedule boundaries, when reported. */
+  startsAt?: string;
   expiresAt?: string;
 };
 
@@ -232,22 +240,39 @@ export async function fetchOperatorAccess(
     const permissions = Array.isArray(rawPermissions)
       ? rawPermissions.filter((p): p is string => typeof p === "string")
       : [];
-    const isActive =
-      payload.active === true ||
-      payload.is_operator === true ||
-      data.is_operator === true ||
-      data.active === true;
+    const statusValue = data.status ?? payload.status;
+    const status = typeof statusValue === "string" ? statusValue.toLowerCase() : undefined;
+    const isActive = status
+      ? status === "active"
+      : payload.active === true ||
+        payload.is_operator === true ||
+        data.is_operator === true ||
+        data.active === true;
     const roleValue = data.role ?? payload.role;
-    const expiresValue = data.expires_at ?? payload.expires_at;
+    const startsValue =
+      data.starts_at ?? data.startsAt ?? payload.starts_at ?? payload.startsAt;
+    const expiresValue =
+      data.expires_at ?? data.expiresAt ?? payload.expires_at ?? payload.expiresAt;
     const access: OperatorAccess = {
       fetchedStatus: response.status,
       active: response.ok && isActive,
       permissions,
       scopeMissing,
+      status,
       role: typeof roleValue === "string" && roleValue ? roleValue : undefined,
+      startsAt:
+        typeof startsValue === "string" && startsValue ? startsValue : undefined,
       expiresAt:
         typeof expiresValue === "string" && expiresValue ? expiresValue : undefined,
     };
+    if (
+      !access.active &&
+      (access.startsAt ||
+        access.expiresAt ||
+        (status && !["inactive", "none"].includes(status)))
+    ) {
+      return access;
+    }
     if (access.active && hasCheckinPermission(permissions)) return access;
     // A tool-wide (unfiltered) answer is authoritative; don't keep probing
     // after it. Event-scoped misses fall through to the tool-wide probe.
@@ -268,6 +293,25 @@ export async function requireOperator(
   const access = await fetchOperatorAccess(token, eventId);
   if (access.fetchedStatus === 401) {
     throw unauthorized("OnePass access token is invalid or expired");
+  }
+  const now = Date.now();
+  if (access.startsAt) {
+    const startsAt = Date.parse(access.startsAt);
+    if (!Number.isFinite(startsAt)) {
+      throw forbidden("The operator assignment has an invalid start time");
+    }
+    if (now < startsAt) {
+      throw forbidden("Your scheduled operator assignment has not started yet");
+    }
+  }
+  if (access.expiresAt) {
+    const expiresAt = Date.parse(access.expiresAt);
+    if (!Number.isFinite(expiresAt)) {
+      throw forbidden("The operator assignment has an invalid expiration time");
+    }
+    if (now >= expiresAt) {
+      throw forbidden("Your scheduled operator assignment has expired");
+    }
   }
   if (!access.active || !hasCheckinPermission(access.permissions)) {
     throw forbidden(

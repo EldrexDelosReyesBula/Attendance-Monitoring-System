@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 export const ICS_LOGO_URL =
-  "https://eldrex.neocities.org/logo/inventory/logo-2.jpg";
+  "https://ebula.neocities.org/onepass/app/ics-attendance-logo.webp";
 
 export type EventTicketProps = {
   title: string;
@@ -17,6 +17,7 @@ export type EventTicketProps = {
   meta?: string;
   qrValue?: string;
   admitted?: boolean;
+  preview?: boolean;
   className?: string;
 };
 
@@ -24,16 +25,12 @@ const TICKET_ASPECT = 741 / 425;
 const FLIP_THRESHOLD_PX = 56;
 
 /**
- * ICS member pass — a plain two-sided ticket (pure CSS 3D flip, no
- * canvas, so it renders identically everywhere).
+ * Responsive two-sided pass with a visual-only tear-away stub.
  *
  * Interaction:
- * - Click/tap or Flip button: 180° flip.
- * - Drag horizontally: ticket follows the gesture; past the threshold
- *   it completes the flip, otherwise it springs back.
- * Front and back share one measured box — identical size, no stretch.
- * The back carries the real scannable QR (member's OnePass payload)
- * and is laid out in a row at every width so it never overflows.
+ * - Click, keyboard, or Flip button: show the other side.
+ * - Drag horizontally: tilt and flip the card.
+ * - Tear stub button: detach/restore the decorative stub only.
  */
 export function EventTicket({
   title,
@@ -42,13 +39,17 @@ export function EventTicket({
   meta,
   qrValue,
   admitted = true,
+  preview = false,
   className,
 }: EventTicketProps) {
   const boxRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(640);
   const [flipped, setFlipped] = useState(false);
+  const [stubTorn, setStubTorn] = useState(false);
   const [dragAngle, setDragAngle] = useState<number | null>(null);
   const dragRef = useRef<{ startX: number; moved: boolean } | null>(null);
+  const stubDragStartRef = useRef<number | null>(null);
+  const suppressClickRef = useRef(false);
 
   useEffect(() => {
     const el = boxRef.current;
@@ -64,13 +65,8 @@ export function EventTicket({
     return () => observer.disconnect();
   }, []);
 
-  const height = width / TICKET_ASPECT;
-  // QR must fit the ticket height too, or the back clips on phones.
-  const qrSize = Math.round(
-    Math.min(Math.max(Math.min(width * 0.3, height * 0.6), 64), 150),
-  );
+  const qrSize = Math.round(Math.min(Math.max(width * 0.25, 64), 150));
   const rotation = (flipped ? 180 : 0) + (dragAngle ?? 0);
-  // Long names shrink instead of wrapping into a tall stack (mobile).
   const nameLengthFactor = holderName.length > 26 ? 0.6 : holderName.length > 18 ? 0.76 : 1;
   const nameFontSize = Math.max(
     Math.round(width * 0.04),
@@ -99,10 +95,37 @@ export function EventTicket({
     dragRef.current = null;
     setDragAngle(null);
     if (!drag?.moved) return;
+    suppressClickRef.current = true;
+    window.setTimeout(() => {
+      suppressClickRef.current = false;
+    }, 0);
     const dx = e.clientX - drag.startX;
     if (Math.abs(dx) >= FLIP_THRESHOLD_PX) {
       setFlipped(dx < 0 ? true : false);
     }
+  }
+
+  function onStubPointerDown(e: React.PointerEvent<HTMLDivElement>) {
+    e.stopPropagation();
+    if (flipped) return;
+    stubDragStartRef.current = e.clientX;
+    e.currentTarget.setPointerCapture(e.pointerId);
+  }
+
+  function onStubPointerUp(e: React.PointerEvent<HTMLDivElement>) {
+    e.stopPropagation();
+    const startX = stubDragStartRef.current;
+    stubDragStartRef.current = null;
+    if (startX === null) return;
+    const distance = e.clientX - startX;
+    if (Math.abs(distance) >= FLIP_THRESHOLD_PX) {
+      setStubTorn(distance > 0);
+    }
+  }
+
+  function onStubPointerCancel(e: React.PointerEvent<HTMLDivElement>) {
+    e.stopPropagation();
+    stubDragStartRef.current = null;
   }
 
   return (
@@ -111,10 +134,13 @@ export function EventTicket({
         ref={boxRef}
         role="button"
         tabIndex={0}
-        aria-label={flipped ? "Show ticket front" : "Show ticket back with QR code"}
+        aria-label={flipped ? "Show ticket front" : "Show ticket back"}
         aria-pressed={flipped}
         onClick={() => {
-          if (dragRef.current?.moved) return;
+          if (suppressClickRef.current) {
+            suppressClickRef.current = false;
+            return;
+          }
           setFlipped((v) => !v);
         }}
         onKeyDown={(e) => {
@@ -127,8 +153,8 @@ export function EventTicket({
         onPointerMove={onPointerMove}
         onPointerUp={endDrag}
         onPointerCancel={endDrag}
-        className="relative mx-auto w-full max-w-[741px] cursor-pointer touch-pan-y select-none"
-        style={{ height, perspective: "1400px" }}
+        className="ticket-scene relative mx-auto w-full max-w-[741px] cursor-pointer touch-pan-y select-none"
+        style={{ aspectRatio: String(TICKET_ASPECT), perspective: "1400px" }}
       >
         <div
           className="absolute inset-0 will-change-transform"
@@ -144,122 +170,169 @@ export function EventTicket({
             className="absolute inset-0 [backface-visibility:hidden]"
             style={{ transformStyle: "preserve-3d" }}
           >
-            <div className="absolute inset-0 overflow-hidden border border-white/15 bg-neutral-900 text-neutral-50">
-              {/* perforation + stub */}
-              <div
-                aria-hidden="true"
-                className="absolute inset-y-0 border-l border-dashed border-white/25"
-                style={{ left: "78%" }}
-              />
-              <div
-                className="absolute inset-y-0 right-0 grid place-items-center"
-                style={{ width: "22%" }}
-                aria-hidden="true"
-              >
-                <span
-                  className="whitespace-nowrap font-black uppercase text-neutral-100/90"
+            <div className="absolute inset-0">
+              <div className="ticket-face absolute inset-y-0 left-0 w-[78%] overflow-hidden rounded-l-[1.65rem] border border-r-0 border-white/15 text-neutral-50">
+                <div aria-hidden="true" className="ticket-sheen" />
+                <div
+                  className="relative flex h-full flex-col"
                   style={{
-                    writingMode: "vertical-rl",
-                    fontSize: Math.max(12, width * 0.058),
-                    letterSpacing: "0.06em",
+                    padding: `${width * 0.055}px ${width * 0.05}px ${width * 0.055}px ${width * 0.075}px`,
                   }}
                 >
-                  {admitted ? "Verified" : "Pending"}
-                </span>
+                  <div className="flex items-start justify-between gap-3">
+                    <p
+                      className="max-w-[78%] break-words uppercase leading-relaxed tracking-[0.12em] text-neutral-300"
+                      style={{ fontSize: smallFontSize }}
+                    >
+                      {title}
+                    </p>
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={ICS_LOGO_URL}
+                      alt=""
+                      className="shrink-0 rounded-lg border border-white/25 object-cover"
+                      style={{
+                        width: Math.max(26, width * 0.055),
+                        height: Math.max(26, width * 0.055),
+                      }}
+                    />
+                  </div>
+                  <div className="mt-auto">
+                    <p
+                      className="break-words font-black uppercase leading-[0.98] tracking-tight text-neutral-50 [overflow-wrap:anywhere]"
+                      style={{ fontSize: nameFontSize }}
+                    >
+                      {holderName}
+                    </p>
+                    <p
+                      className="mt-2 max-w-full truncate uppercase tracking-[0.18em] text-neutral-300"
+                      style={{ fontSize: smallFontSize }}
+                    >
+                      {[meta, memberNumber].filter(Boolean).join(" · ") ||
+                        "OnePass member pass"}
+                    </p>
+                  </div>
+                </div>
               </div>
-
               <div
-                className="absolute inset-0 flex flex-col"
-                style={{ padding: `${width * 0.055}px ${width * 0.3}px ${width * 0.055}px ${width * 0.075}px` }}
+                aria-hidden="true"
+                className={cn(
+                  "ticket-stub absolute inset-y-0 right-0 grid cursor-grab place-items-center rounded-r-[1.65rem] border border-l border-dashed border-white/20 bg-white/[0.045] text-neutral-100 active:cursor-grabbing",
+                  stubTorn && "is-torn",
+                )}
+                style={{ width: "22%" }}
+                onPointerDown={onStubPointerDown}
+                onPointerUp={onStubPointerUp}
+                onPointerCancel={onStubPointerCancel}
+                onClick={(event) => event.stopPropagation()}
               >
-                <div className="flex items-start justify-between gap-3">
-                  <p
-                    className="max-w-[72%] uppercase leading-relaxed tracking-[0.18em] text-neutral-300"
-                    style={{ fontSize: smallFontSize }}
-                  >
-                    ICS · OnePass // {title}
-                  </p>
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={ICS_LOGO_URL}
-                    alt="ICS Attendance"
-                    className="shrink-0 border border-white/25 object-cover"
-                    style={{ width: Math.max(26, width * 0.055), height: Math.max(26, width * 0.055) }}
-                  />
-                </div>
-                <div className="mt-auto">
-                  <p
-                    className="font-black uppercase leading-[0.98] tracking-tight break-words text-neutral-50 [overflow-wrap:anywhere]"
-                    style={{ fontSize: nameFontSize }}
-                  >
-                    {holderName}
-                  </p>
-                  <p
-                    className="mt-2 max-w-full truncate uppercase tracking-[0.18em] text-neutral-300"
-                    style={{ fontSize: smallFontSize }}
-                  >
-                    {meta ?? "Navotas Polytechnic College"}
-                    {memberNumber ? ` · ${memberNumber}` : admitted ? " · Verified member" : ""}
-                  </p>
-                </div>
+                <span
+                  className="whitespace-nowrap font-semibold uppercase tracking-[0.1em] text-white/85"
+                  style={{
+                    writingMode: "vertical-rl",
+                    fontSize: Math.max(11, width * 0.048),
+                  }}
+                >
+                  {preview ? "Preview" : admitted ? "Verified" : "Pending"}
+                </span>
               </div>
             </div>
           </div>
 
-          {/* BACK — centered QR presentation (same box) */}
+          {/* BACK */}
           <div
-            className="absolute inset-0 flex items-center justify-center gap-4 overflow-hidden border border-white/15 bg-neutral-900 p-4 text-left text-neutral-50 [backface-visibility:hidden] sm:gap-8 sm:px-8"
+            className="ticket-face absolute inset-0 flex items-center justify-center gap-3 overflow-hidden rounded-[1.65rem] border border-white/15 p-3 text-left text-neutral-50 [backface-visibility:hidden] sm:gap-8 sm:p-6"
             style={{ transform: "rotateY(180deg)" }}
             aria-hidden={!flipped}
           >
+            <div aria-hidden="true" className="ticket-sheen" />
             <div className="min-w-0">
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={ICS_LOGO_URL} alt="" className="mb-3 hidden size-9 border border-white/25 object-cover min-[520px]:block" />
-              <p className="text-[10px] font-bold uppercase tracking-[0.25em] text-red-300">
-                ICS · OnePass Pass
+              <img
+                src={ICS_LOGO_URL}
+                alt=""
+                className="relative mb-2 hidden size-8 rounded-lg border border-white/25 object-cover min-[420px]:block"
+              />
+              <p className="relative text-[10px] font-bold uppercase tracking-[0.18em] text-red-300">
+                Member pass
               </p>
-              <p className="mt-2 truncate text-lg font-bold leading-tight sm:text-xl">{holderName}</p>
+              <p className="relative mt-2 truncate text-base font-semibold leading-tight sm:text-xl">
+                {holderName}
+              </p>
               {memberNumber && (
-                <p className="mt-1 font-mono text-xs text-neutral-400">{memberNumber}</p>
+                <p className="relative mt-1 font-mono text-xs text-neutral-400">
+                  {memberNumber}
+                </p>
               )}
-              <p className="mt-3 text-[10px] font-bold uppercase tracking-[0.2em] text-emerald-300">
-                {admitted ? "Verified member" : "Check eligibility"}
+              <p className="relative mt-3 text-[10px] font-medium text-neutral-300">
+                {preview
+                  ? "Sign in to view your QR"
+                  : admitted
+                    ? "Verified"
+                    : "Check eligibility"}
               </p>
             </div>
-            <div className="shrink-0 text-center">
+            <div className="relative shrink-0 text-center">
               {qrValue ? (
-                <div className="bg-white p-2 shadow-[0_10px_30px_rgba(0,0,0,0.45)]">
-                  <QRCodeSVG value={qrValue} size={qrSize} bgColor="#ffffff" fgColor="#09090b" />
+                <div className="rounded-xl bg-white p-2 shadow-[0_10px_30px_rgba(0,0,0,0.45)]">
+                  <QRCodeSVG
+                    value={qrValue}
+                    size={qrSize}
+                    bgColor="#ffffff"
+                    fgColor="#09090b"
+                  />
                 </div>
               ) : (
                 <div
-                  className="grid place-items-center border border-dashed border-white/30 text-neutral-500"
+                  className="grid place-items-center rounded-xl border border-dashed border-white/30 text-neutral-400"
                   style={{ width: qrSize + 16, height: qrSize + 16 }}
                 >
                   <QrCode size={36} />
                 </div>
               )}
-              <p className="mt-2 text-[10px] uppercase tracking-[0.2em] text-neutral-400">
-                {qrValue ? "Scan at the gate" : "QR unavailable"}
+              <p className="mt-2 max-w-32 text-[10px] leading-4 text-neutral-400">
+                {qrValue
+                  ? "Show this QR at the gate"
+                  : preview
+                    ? "Pass preview only"
+                    : "QR unavailable"}
               </p>
             </div>
           </div>
         </div>
       </div>
 
-      <div className="mx-auto flex w-full max-w-[741px] items-center justify-between pt-3">
-        <p className="text-[11px] uppercase tracking-[0.2em] opacity-60">
-          {flipped ? "Back — present this side" : "Drag or tap to flip"}
+      <div className="mx-auto flex w-full max-w-[741px] flex-wrap items-center justify-between gap-2 pt-3">
+        <p className="text-xs text-neutral-400">
+          {flipped ? (preview ? "Sample preview" : "Your pass") : "Ticket preview"}
         </p>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={() => setFlipped((v) => !v)}
-          className="gap-1.5 text-xs uppercase tracking-widest"
-        >
-          <ArrowsClockwise size={14} /> Flip ticket
-        </Button>
+        <div className="flex items-center gap-1">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            aria-pressed={stubTorn}
+            aria-label={
+              stubTorn
+                ? "Restore the decorative ticket stub"
+                : "Tear off the decorative ticket stub; this does not change attendance"
+            }
+            disabled={flipped}
+            onClick={() => setStubTorn((torn) => !torn)}
+            className="gap-1.5 text-xs"
+          >
+            {stubTorn ? "Restore stub" : "Tear stub"}
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => setFlipped((v) => !v)}
+            className="gap-1.5 text-xs"
+          >
+            <ArrowsClockwise size={15} /> Flip
+          </Button>
+        </div>
       </div>
     </div>
   );

@@ -24,6 +24,16 @@ export type RegistrationPhaseState =
   | "open"
   | "closed";
 
+export type EventVisibility = "public" | "members" | "private" | "admin";
+
+export type EventOffer = {
+  id: string;
+  title: string;
+  status: "OPEN" | "CLOSED";
+  maxScans: 1;
+  expiresAt?: string;
+};
+
 export type AttendanceEvent = {
   id: string;
   title: string;
@@ -31,6 +41,9 @@ export type AttendanceEvent = {
   status: EventStatus;
   enabledModes: CheckInMethod[];
   registration?: RegistrationConfig;
+  visibility?: EventVisibility;
+  allowedUserIds?: string[];
+  offers?: EventOffer[];
   /** Maintained by the registration routes; mirrors registered count. */
   registrationCount?: number;
   schedule: {

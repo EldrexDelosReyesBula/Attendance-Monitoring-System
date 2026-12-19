@@ -15,7 +15,9 @@ import {
   LinkSimple,
   MagnifyingGlass,
   MapPin,
+  Megaphone,
   Plus,
+  Printer,
   QrCode,
   ShieldCheck,
   Trash,
@@ -29,6 +31,8 @@ import type { AdminShellUser } from "@icsnpc/onepass-admin-bridge";
 import { QRCode as QRCodeSVG } from "react-qr-code";
 
 import { EventTicket } from "@/components/event-ticket";
+import { AttendanceReportDialog } from "@/components/attendance-report-dialog";
+import { PrintHeaderManager } from "@/components/print-header-manager";
 import {
   OperatorAccessContext,
   useOperatorAccess,
@@ -45,15 +49,25 @@ import {
   reportShellHeight,
 } from "@/lib/adminshell-bridge";
 import { apiFetch } from "@/lib/api-client";
+import type { EventBanner } from "@/types/event-banner";
 
 type View = "overview" | "events" | "operators" | "check-in" | "pass" | "settings";
 type EventStatus = "DRAFT" | "SCHEDULED" | "OPEN" | "PAUSED" | "CLOSED";
+type EventVisibility = "public" | "members" | "private" | "admin";
 type RegistrationConfig = {
   enabled: boolean;
   label?: string;
   opensAt?: string;
   closesAt?: string;
   capacity?: number;
+};
+
+type EventOffer = {
+  id: string;
+  title: string;
+  status: "OPEN" | "CLOSED";
+  maxScans: 1;
+  expiresAt?: string;
 };
 
 type AttendanceEvent = {
@@ -64,8 +78,11 @@ type AttendanceEvent = {
   status: EventStatus;
   present: number;
   modes: string[];
+  visibility: EventVisibility;
+  allowedUserIds: string[];
   registration?: RegistrationConfig;
   registrationCount?: number;
+  offers: EventOffer[];
 };
 
 type MyTicket = {
@@ -74,6 +91,7 @@ type MyTicket = {
   venue: string;
   status: string;
   phase: string | null;
+  offers: Array<{ id: string; title: string }>;
   registeredAt: string | null;
 };
 
@@ -106,6 +124,17 @@ function normalizeEvent(value: Record<string, unknown>): AttendanceEvent {
     status: String(value.status ?? "DRAFT").toUpperCase() as EventStatus,
     present: Number(value.present ?? 0),
     modes: Array.isArray(value.enabledModes) ? value.enabledModes.map(String) : ["QR_SCAN"],
+    visibility:
+      value.visibility === "members" ||
+      value.visibility === "private" ||
+      value.visibility === "admin"
+        ? value.visibility
+        : "public",
+    allowedUserIds: Array.isArray(value.allowedUserIds)
+      ? value.allowedUserIds.filter(
+          (id): id is string => typeof id === "string",
+        )
+      : [],
     registration: rawRegistration
       ? {
           enabled: rawRegistration.enabled === true,
@@ -127,6 +156,28 @@ function normalizeEvent(value: Record<string, unknown>): AttendanceEvent {
       : undefined,
     registrationCount:
       typeof value.registrationCount === "number" ? value.registrationCount : 0,
+    offers: Array.isArray(value.offers)
+      ? value.offers.flatMap((item) => {
+          if (!item || typeof item !== "object") return [];
+          const offer = item as Record<string, unknown>;
+          if (
+            typeof offer.id !== "string" ||
+            typeof offer.title !== "string" ||
+            (offer.status !== "OPEN" && offer.status !== "CLOSED")
+          ) {
+            return [];
+          }
+          return [{
+            id: offer.id,
+            title: offer.title,
+            status: offer.status,
+            maxScans: 1 as const,
+            ...(typeof offer.expiresAt === "string"
+              ? { expiresAt: offer.expiresAt }
+              : {}),
+          }];
+        })
+      : [],
   };
 }
 
@@ -161,6 +212,19 @@ function formatTime(value: string): string {
     hour: "numeric",
     minute: "2-digit",
   });
+}
+
+function useClientClock(): number | null {
+  const [now, setNow] = useState<number | null>(null);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setNow(Date.now()), 0);
+    const interval = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => {
+      window.clearTimeout(timer);
+      window.clearInterval(interval);
+    };
+  }, []);
+  return now;
 }
 
 /** Inline loading indicator for buttons/actions (paired with text). */
@@ -199,6 +263,7 @@ export function AttendanceShell({
 }) {
   const [view, setView] = useState<View>(initialView ?? "overview");
   const [events, setEvents] = useState<AttendanceEvent[]>([]);
+  const [eventBanners, setEventBanners] = useState<Record<string, EventBanner>>({});
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [notice, setNotice] = useState("");
@@ -209,14 +274,18 @@ export function AttendanceShell({
   // One live operator-access session for the whole shell. It probes the
   // operator.access scope once, caches each event's access in memory so
   // switching tabs never re-verifies, and keeps results current with
-  // revalidation + an exact expiry timer. The server still enforces access
+  // revalidation + exact schedule timers. The server still enforces access
   // on every write.
   const operatorAccess = useOperatorAccessSession({
     isAdmin,
     events,
     selectedEventId: checkInEventId || undefined,
   });
-  const operatorCapable = operatorAccess.capable;
+  const operatorCapable =
+    isAdmin ||
+    Object.values(operatorAccess.eventAccess).some(
+      (record) => record.status === "allowed",
+    );
   const operatorScopeMissing = operatorAccess.scopeMissing;
 
   const visibleNav = navItems.filter(({ id }) => {
@@ -227,19 +296,52 @@ export function AttendanceShell({
     return id === "overview" || id === "pass" || id === "settings";
   });
 
-  // Deep links (?view=) to hidden pages fall back to Home for plain members.
+  const checkInTargetId =
+    checkInEventId || events.find((event) => event.status === "OPEN")?.id || "";
+  const checkInTargetAccess = operatorAccess.eventAccess[checkInTargetId];
   const activeView: View =
     !isAdmin &&
-    operatorCapable === false &&
-    (view === "events" ||
-      view === "check-in" ||
-      (view === "operators" && !operatorScopeMissing))
+    ((operatorCapable === false &&
+      (view === "events" ||
+        view === "check-in" ||
+        (view === "operators" && !operatorScopeMissing))) ||
+      (view === "check-in" &&
+        checkInTargetAccess !== undefined &&
+        checkInTargetAccess.status !== "allowed" &&
+        checkInTargetAccess.status !== "checking"))
       ? "overview"
       : view;
+  const lostOperatorAccess =
+    view === "check-in"
+      ? checkInTargetAccess
+      : view === "operators"
+        ? Object.values(operatorAccess.eventAccess).find(
+            (record) =>
+              record.status === "expired" ||
+              (record.status === "denied" && record.reason === "revoked"),
+          )
+        : undefined;
+  const operatorExitNotice =
+    !isAdmin &&
+    lostOperatorAccess &&
+    lostOperatorAccess.status !== "allowed" &&
+    lostOperatorAccess.status !== "checking"
+      ? lostOperatorAccess.status === "expired"
+        ? operatorCapable
+          ? "Your operator assignment for this event has expired. Returning to the Member overview."
+          : "Your scheduled operator shift has ended—you’re back in Member view."
+        : lostOperatorAccess.status === "upcoming"
+          ? "Your scheduled operator shift has not started yet. You’re in Member view until it begins."
+          : operatorCapable
+            ? lostOperatorAccess.message
+            : `${lostOperatorAccess.message} You’re back in Member view.`
+      : null;
   const [inviteBanner, setInviteBanner] = useState(inviteEvent ?? null);
   const [inviteDismissed, setInviteDismissed] = useState(false);
   const [inviteFor, setInviteFor] = useState<AttendanceEvent | null>(null);
   const [registrationFor, setRegistrationFor] = useState<AttendanceEvent | null>(null);
+  const [offersFor, setOffersFor] = useState<AttendanceEvent | null>(null);
+  const [offerSelectionFor, setOfferSelectionFor] = useState<AttendanceEvent | null>(null);
   const [myTickets, setMyTickets] = useState<MyTicket[]>([]);
   const [registrationBusyId, setRegistrationBusyId] = useState<string | null>(null);
 
@@ -277,6 +379,9 @@ export function AttendanceShell({
   }, [inviteCode]);
   const [pendingStatusId, setPendingStatusId] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<AttendanceEvent | null>(null);
+  const [reportEvent, setReportEvent] = useState<AttendanceEvent | null>(null);
+  const [accessEvent, setAccessEvent] = useState<AttendanceEvent | null>(null);
+  const [bannerFor, setBannerFor] = useState<AttendanceEvent | null>(null);
   const [deleting, setDeleting] = useState(false);
   const creationKeyRef = useRef<string>("");
 
@@ -342,6 +447,38 @@ export function AttendanceShell({
     queueMicrotask(() => void loadEvents());
   }, [loadEvents]);
 
+  const loadEventBanners = useCallback(async () => {
+    if (!isAdmin) return;
+    try {
+      const response = await apiFetch("/api/admin/event-banners", {
+        cache: "no-store",
+      });
+      const payload = (await response.json().catch(() => ({}))) as {
+        banners?: EventBanner[];
+        message?: string;
+      };
+      if (!response.ok) {
+        throw new Error(payload.message ?? "Public banners could not be loaded.");
+      }
+      if (!Array.isArray(payload.banners)) {
+        throw new Error("The public banner manager returned an invalid response.");
+      }
+      setEventBanners(
+        Object.fromEntries(payload.banners.map((banner) => [banner.eventId, banner])),
+      );
+    } catch (error) {
+      setNotice(
+        error instanceof Error
+          ? error.message
+          : "Public banners could not be loaded.",
+      );
+    }
+  }, [isAdmin]);
+
+  useEffect(() => {
+    queueMicrotask(() => void loadEventBanners());
+  }, [loadEventBanners]);
+
   const registeredIds = useMemo(
     () => new Set(myTickets.map((ticket) => ticket.eventId)),
     [myTickets],
@@ -368,14 +505,17 @@ export function AttendanceShell({
     queueMicrotask(() => void loadMyTickets());
   }, [loadMyTickets]);
 
-  async function registerForEvent(event: AttendanceEvent) {
+  async function registerForEvent(
+    event: AttendanceEvent,
+    offerIds: string[] = [],
+  ) {
     if (registrationBusyId) return;
     setRegistrationBusyId(event.id);
     try {
       const response = await apiFetch("/api/registrations", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ eventId: event.id }),
+        body: JSON.stringify({ eventId: event.id, offerIds }),
       });
       const payload = (await response.json().catch(() => ({}))) as {
         message?: string;
@@ -392,6 +532,16 @@ export function AttendanceShell({
     } finally {
       setRegistrationBusyId(null);
     }
+  }
+
+  function startRegistration(event: AttendanceEvent) {
+    const availableOffers = event.offers.filter(
+      (offer) =>
+        offer.status === "OPEN" &&
+        (!offer.expiresAt || Date.parse(offer.expiresAt) > Date.now()),
+    );
+    if (availableOffers.length > 0) setOfferSelectionFor(event);
+    else void registerForEvent(event);
   }
 
   async function cancelRegistration(event: AttendanceEvent) {
@@ -427,6 +577,11 @@ export function AttendanceShell({
     const form = new FormData(event.currentTarget);
     const title = String(form.get("title") ?? "").trim();
     const venue = String(form.get("venue") ?? "").trim();
+    const visibility = String(form.get("visibility") ?? "public");
+    const allowedUserIds = String(form.get("allowedUserIds") ?? "")
+      .split(/[\n,]/)
+      .map((id) => id.trim())
+      .filter(Boolean);
     setCreating(true);
     try {
       const response = await apiFetch("/api/admin/events", {
@@ -435,6 +590,8 @@ export function AttendanceShell({
         body: JSON.stringify({
           title,
           venue,
+          visibility,
+          allowedUserIds,
           enabledModes: ["QR_SCAN"],
           idempotencyKey: creationKeyRef.current || undefined,
         }),
@@ -534,15 +691,15 @@ export function AttendanceShell({
 
   return (
     <OperatorAccessContext.Provider value={operatorAccess}>
-    <div className="min-h-screen bg-muted text-foreground">
-      <header className="sticky top-0 z-20 border-b bg-card/95 backdrop-blur">
+    <div className="attendance-shell min-h-screen bg-muted text-foreground">
+      <header className="glass-panel sticky top-0 z-20 border-b">
         <div className="flex h-16 w-full items-center justify-between px-4 sm:px-8">
           <div className="flex items-center gap-3">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
-              src="https://eldrex.neocities.org/logo/inventory/logo-2.jpg"
+              src="https://ebula.neocities.org/onepass/app/ics-attendance-logo.webp"
               alt="ICS Attendance"
-              className="size-9 border object-cover"
+              className="size-9 rounded-2xl border object-cover"
             />
             <div>
               <p className="text-sm font-bold leading-tight">ICS Attendance</p>
@@ -561,10 +718,10 @@ export function AttendanceShell({
                     src={userPhoto}
                     alt=""
                     referrerPolicy="no-referrer"
-                    className="size-8 rounded-none object-cover"
+                    className="size-8 rounded-full object-cover"
                   />
                 ) : (
-                  <span className="grid size-8 place-items-center rounded-none bg-accent text-xs font-bold text-primary">
+                  <span className="grid size-8 place-items-center rounded-full bg-accent text-xs font-bold text-primary">
                     {initials}
                   </span>
                 )}
@@ -572,7 +729,7 @@ export function AttendanceShell({
                   {userLabel}
                 </span>
                 {roleLabel && (
-                  <span className="rounded-none bg-secondary px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-muted-foreground">
+                  <span className="rounded-full bg-secondary px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-muted-foreground">
                     {roleLabel}
                   </span>
                 )}
@@ -594,19 +751,19 @@ export function AttendanceShell({
       </header>
 
       <div className="flex w-full">
-        <aside className="sticky top-16 hidden h-[calc(100dvh-4rem)] w-64 shrink-0 flex-col border-r bg-card lg:flex">
+        <aside className="glass-panel sticky top-16 hidden h-[calc(100dvh-4rem)] w-64 shrink-0 flex-col border-r lg:flex">
           <nav aria-label="Attendance navigation" className="flex-1 space-y-1 px-3 py-5">
             {visibleNav.map(({ id, label, icon: Icon }) => (
               <button
                 key={id}
                 type="button"
                 onClick={() => setView(id)}
-                className={`flex min-h-11 w-full items-center gap-3 px-3 text-left text-sm font-medium transition-colors ${
-                  view === id
+                className={`flex min-h-11 w-full items-center gap-3 rounded-xl px-3 text-left text-sm font-medium transition-all ${
+                  activeView === id
                     ? "bg-accent font-semibold text-primary shadow-[inset_3px_0_0_var(--primary)]"
                     : "text-muted-foreground hover:bg-muted hover:text-foreground"
                 }`}
-                aria-current={view === id ? "page" : undefined}
+                aria-current={activeView === id ? "page" : undefined}
               >
                 <Icon size={19} />
                 {id === "settings" && !isAdmin ? "Account" : label}
@@ -647,21 +804,23 @@ export function AttendanceShell({
               </div>
             )}
 
-            {notice && (
+            {(operatorExitNotice || notice) && (
               <div
-                className="mb-6 flex items-start gap-3 rounded-none border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-900"
+                className="mb-6 flex items-start gap-3 rounded-2xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-900"
                 role="status"
               >
                 <CheckCircle size={20} className="mt-0.5 shrink-0" />
-                <span>{notice}</span>
-                <button
-                  type="button"
-                  aria-label="Dismiss notice"
-                  onClick={() => setNotice("")}
-                  className="ml-auto"
-                >
-                  <X size={17} />
-                </button>
+                <span>{operatorExitNotice ?? notice}</span>
+                {!operatorExitNotice && (
+                  <button
+                    type="button"
+                    aria-label="Dismiss notice"
+                    onClick={() => setNotice("")}
+                    className="ml-auto"
+                  >
+                    <X size={17} />
+                  </button>
+                )}
               </div>
             )}
 
@@ -717,7 +876,7 @@ export function AttendanceShell({
                   }}
                   registeredIds={registeredIds}
                   registrationBusyId={registrationBusyId}
-                  onRegister={(event) => void registerForEvent(event)}
+                  onRegister={startRegistration}
                   onCancelRegistration={(event) => void cancelRegistration(event)}
                   ticketCount={myTickets.length}
                 />
@@ -739,9 +898,19 @@ export function AttendanceShell({
                   onInviteRequest={setInviteFor}
                   registeredIds={registeredIds}
                   registrationBusyId={registrationBusyId}
-                  onRegister={(event) => void registerForEvent(event)}
+                  onRegister={startRegistration}
                   onCancelRegistration={(event) => void cancelRegistration(event)}
                   onRegistrationRequest={setRegistrationFor}
+                  onOffersRequest={setOffersFor}
+                  onReportRequest={setReportEvent}
+                  onAccessRequest={setAccessEvent}
+                  bannerStatuses={Object.fromEntries(
+                    Object.entries(eventBanners).map(([eventId, banner]) => [
+                      eventId,
+                      banner.status,
+                    ]),
+                  )}
+                  onBannerRequest={setBannerFor}
                 />
               )}
               {activeView === "operators" && <OperatorsView events={events} isAdmin={isAdmin} />}
@@ -793,6 +962,32 @@ export function AttendanceShell({
           >
             <Field label="Event title" name="title" placeholder="e.g. Monthly regular meeting" required />
             <Field label="Venue" name="venue" placeholder="e.g. NPC Multipurpose Hall" required />
+            <label className="block space-y-2 text-sm font-medium">
+              Event visibility
+              <select
+                name="visibility"
+                defaultValue="public"
+                className="h-11 w-full border bg-background px-3 text-sm"
+              >
+                <option value="public">Public · any signed-in OnePass account</option>
+                <option value="members">Members · verified OnePass members</option>
+                <option value="private">Private · allowlisted OnePass IDs</option>
+                <option value="admin">Admin only · ICS administrators</option>
+              </select>
+            </label>
+            <label className="block space-y-2 text-sm font-medium">
+              Allowed OnePass user IDs
+              <textarea
+                name="allowedUserIds"
+                rows={3}
+                className="w-full border bg-background px-3 py-2 text-sm"
+                placeholder="OnePass user ID (sub), one per line"
+              />
+              <span className="block text-xs font-normal text-muted-foreground">
+                Required for private events. Ignored for public, members-only,
+                and administrator-only events.
+              </span>
+            </label>
             <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
               <Button type="button" variant="outline" disabled={creating} className="w-full sm:w-auto" onClick={() => setShowCreate(false)}>
                 Cancel
@@ -849,10 +1044,83 @@ export function AttendanceShell({
         />
       )}
 
+      {offersFor && (
+        <EventOffersModal
+          event={offersFor}
+          onClose={() => setOffersFor(null)}
+          onNotice={setNotice}
+          onSaved={(eventId, offers) => {
+            setEvents((current) =>
+              current.map((item) =>
+                item.id === eventId ? { ...item, offers } : item,
+              ),
+            );
+            setOffersFor(null);
+          }}
+        />
+      )}
+
+      {offerSelectionFor && (
+        <OfferSelectionModal
+          event={offerSelectionFor}
+          onClose={() => setOfferSelectionFor(null)}
+          onRegister={(offerIds) => {
+            const event = offerSelectionFor;
+            setOfferSelectionFor(null);
+            void registerForEvent(event, offerIds);
+          }}
+        />
+      )}
+
+      {accessEvent && (
+        <EventAccessModal
+          event={accessEvent}
+          onClose={() => setAccessEvent(null)}
+          onNotice={setNotice}
+          onSaved={(eventId, visibility, allowedUserIds) => {
+            setEvents((current) =>
+              current.map((item) =>
+                item.id === eventId
+                  ? { ...item, visibility, allowedUserIds }
+                  : item,
+              ),
+            );
+            setAccessEvent(null);
+          }}
+        />
+      )}
+
+      {bannerFor && (
+        <EventBannerModal
+          event={bannerFor}
+          existingBanner={eventBanners[bannerFor.id]}
+          onClose={() => setBannerFor(null)}
+          onNotice={setNotice}
+          onSaved={(banner) => {
+            setEventBanners((current) => ({
+              ...current,
+              [banner.eventId]: banner,
+            }));
+            setBannerFor(null);
+          }}
+        />
+      )}
+
+      {reportEvent && (
+        <Modal
+          title={`Attendance report · ${reportEvent.title}`}
+          onClose={() => setReportEvent(null)}
+          overlayClassName="attendance-report-overlay"
+          contentClassName="attendance-report-dialog"
+        >
+          <AttendanceReportDialog eventId={reportEvent.id} />
+        </Modal>
+      )}
+
       {/* Mobile bottom navigation: 3 primaries + More sheet */}
       <nav
         aria-label="Mobile navigation"
-        className="fixed inset-x-0 bottom-0 z-30 border-t bg-card pb-[env(safe-area-inset-bottom)] lg:hidden"
+        className="glass-panel fixed inset-x-0 bottom-0 z-30 rounded-t-2xl border-t pb-[env(safe-area-inset-bottom)] lg:hidden"
       >
         {moreOpen && moreNav.length > 0 && (
           <>
@@ -862,7 +1130,7 @@ export function AttendanceShell({
               className="fixed inset-0 z-0"
               onClick={() => setMoreOpen(false)}
             />
-            <div className="relative z-10 border-b bg-card shadow-[0_-8px_30px_rgba(0,0,0,0.12)]">
+            <div className="glass-panel relative z-10 rounded-t-2xl border-b shadow-[0_-8px_30px_rgba(0,0,0,0.12)]">
               {moreNav.map(({ id, label, icon: Icon }) => (
                 <button
                   key={id}
@@ -871,10 +1139,10 @@ export function AttendanceShell({
                     setView(id);
                     setMoreOpen(false);
                   }}
-                  className={`flex min-h-12 w-full items-center gap-3 px-5 text-sm font-medium ${
-                    view === id ? "text-primary" : "text-foreground"
+                  className={`flex min-h-12 w-full items-center gap-3 rounded-xl px-5 text-sm font-medium ${
+                    activeView === id ? "text-primary" : "text-foreground"
                   }`}
-                  aria-current={view === id ? "page" : undefined}
+                  aria-current={activeView === id ? "page" : undefined}
                 >
                   <Icon size={20} />
                   {navLabel(id, label)}
@@ -892,12 +1160,12 @@ export function AttendanceShell({
                 setView(id);
                 setMoreOpen(false);
               }}
-              className={`flex min-h-16 flex-1 flex-col items-center justify-center gap-1 px-1 text-[11px] font-semibold ${
-                view === id
+              className={`flex min-h-16 flex-1 flex-col items-center justify-center gap-1 rounded-xl px-1 text-[11px] font-semibold ${
+                activeView === id
                   ? "text-primary shadow-[inset_0_3px_0_var(--primary)]"
                   : "text-muted-foreground"
               }`}
-              aria-current={view === id ? "page" : undefined}
+              aria-current={activeView === id ? "page" : undefined}
             >
               <Icon size={21} />
               {navLabel(id, label)}
@@ -908,8 +1176,8 @@ export function AttendanceShell({
               type="button"
               onClick={() => setMoreOpen((open) => !open)}
               aria-expanded={moreOpen}
-              className={`flex min-h-16 flex-1 flex-col items-center justify-center gap-1 px-1 text-[11px] font-semibold ${
-                moreNav.some((item) => item.id === view)
+              className={`flex min-h-16 flex-1 flex-col items-center justify-center gap-1 rounded-xl px-1 text-[11px] font-semibold ${
+                moreNav.some((item) => item.id === activeView)
                   ? "text-primary shadow-[inset_0_3px_0_var(--primary)]"
                   : moreOpen
                     ? "text-foreground"
@@ -1320,6 +1588,603 @@ function RegistrationModal({
   );
 }
 
+function EventAccessModal({
+  event,
+  onClose,
+  onNotice,
+  onSaved,
+}: {
+  event: AttendanceEvent;
+  onClose: () => void;
+  onNotice: (message: string) => void;
+  onSaved: (
+    eventId: string,
+    visibility: EventVisibility,
+    allowedUserIds: string[],
+  ) => void;
+}) {
+  const [visibility, setVisibility] = useState<EventVisibility>(event.visibility);
+  const [allowedText, setAllowedText] = useState(event.allowedUserIds.join("\n"));
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  async function save(formEvent: FormEvent<HTMLFormElement>) {
+    formEvent.preventDefault();
+    if (saving) return;
+    const allowedUserIds = [...new Set(
+      allowedText
+        .split(/[\n,]/)
+        .map((id) => id.trim())
+        .filter(Boolean),
+    )];
+    if (visibility === "private" && allowedUserIds.length === 0) {
+      setError("Add at least one OnePass user ID to make an event private.");
+      return;
+    }
+
+    setSaving(true);
+    setError("");
+    try {
+      const response = await apiFetch("/api/admin/events", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          id: event.id,
+          visibility,
+          allowedUserIds,
+        }),
+      });
+      const payload = (await response.json().catch(() => ({}))) as {
+        message?: string;
+      };
+      if (!response.ok) {
+        throw new Error(payload.message ?? "Event access could not be updated.");
+      }
+      onSaved(event.id, visibility, allowedUserIds);
+      onNotice(`Access settings saved for “${event.title}”.`);
+    } catch (saveError) {
+      setError(
+        saveError instanceof Error
+          ? saveError.message
+          : "Event access could not be updated.",
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Modal title={`Event access · ${event.title}`} onClose={onClose}>
+      <form onSubmit={(formEvent) => void save(formEvent)} className="space-y-4">
+        <label className="block space-y-2 text-sm font-medium">
+          Visibility
+          <select
+            value={visibility}
+            onChange={(change) => setVisibility(change.target.value as EventVisibility)}
+            className="h-11 w-full border bg-background px-3 text-sm"
+          >
+            <option value="public">Public · any signed-in OnePass account</option>
+            <option value="members">Members · verified OnePass members</option>
+            <option value="private">Private · allowlisted OnePass IDs</option>
+            <option value="admin">Admin only · ICS administrators</option>
+          </select>
+        </label>
+        <label className="block space-y-2 text-sm font-medium">
+          Allowed OnePass user IDs (sub)
+          <textarea
+            value={allowedText}
+            onChange={(change) => setAllowedText(change.target.value)}
+            disabled={visibility !== "private"}
+            rows={8}
+            maxLength={500 * 129}
+            className="w-full border bg-background px-3 py-2 font-mono text-sm disabled:opacity-50"
+            placeholder="OnePass user ID, one per line"
+          />
+          <span className="block text-xs font-normal text-muted-foreground">
+            Private events allow only listed users to view, register, or check in.
+            Enter at most 500 IDs.
+          </span>
+        </label>
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+        <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+          <Button type="button" variant="outline" disabled={saving} onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" disabled={saving}>
+            {saving ? <Spinner /> : null}
+            {saving ? "Saving…" : "Save access"}
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function EventBannerModal({
+  event,
+  existingBanner,
+  onClose,
+  onNotice,
+  onSaved,
+}: {
+  event: AttendanceEvent;
+  existingBanner?: EventBanner;
+  onClose: () => void;
+  onNotice: (message: string) => void;
+  onSaved: (banner: EventBanner) => void;
+}) {
+  const [orgName, setOrgName] = useState(
+    existingBanner?.orgName ?? "Integrated Computer Society",
+  );
+  const [title, setTitle] = useState(existingBanner?.title ?? event.title);
+  const [bannerImageUrl, setBannerImageUrl] = useState(
+    existingBanner?.bannerImageUrl ?? "",
+  );
+  const [startsAt, setStartsAt] = useState(
+    toLocalInputValue(existingBanner?.startsAt),
+  );
+  const [endsAt, setEndsAt] = useState(
+    toLocalInputValue(existingBanner?.endsAt),
+  );
+  const [venue, setVenue] = useState(existingBanner?.venue ?? event.venue);
+  const [audienceTag, setAudienceTag] = useState<EventBanner["audienceTag"]>(
+    existingBanner?.audienceTag ?? "ICS",
+  );
+  const [status, setStatus] = useState<EventBanner["status"]>(
+    existingBanner?.status ?? "DRAFT",
+  );
+  const [publishAt, setPublishAt] = useState(
+    toLocalInputValue(existingBanner?.publishAt),
+  );
+  const [expireAt, setExpireAt] = useState(
+    toLocalInputValue(existingBanner?.expireAt),
+  );
+  const [isPinned, setIsPinned] = useState(existingBanner?.isPinned ?? false);
+  const [sortOrder, setSortOrder] = useState(
+    String(existingBanner?.sortOrder ?? 0),
+  );
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  async function save(formEvent: FormEvent<HTMLFormElement>) {
+    formEvent.preventDefault();
+    if (saving) return;
+    setSaving(true);
+    setError("");
+
+    try {
+      const response = await apiFetch("/api/admin/event-banners", {
+        method: existingBanner ? "PATCH" : "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          eventId: event.id,
+          orgName,
+          title,
+          bannerImageUrl,
+          startsAt: new Date(startsAt).toISOString(),
+          endsAt: new Date(endsAt).toISOString(),
+          venue,
+          audienceTag,
+          status,
+          publishAt: publishAt ? new Date(publishAt).toISOString() : undefined,
+          expireAt: expireAt ? new Date(expireAt).toISOString() : undefined,
+          isPinned,
+          sortOrder: Number(sortOrder),
+        }),
+      });
+      const payload = (await response.json().catch(() => ({}))) as {
+        banner?: EventBanner;
+        message?: string;
+      };
+      if (!response.ok || !payload.banner) {
+        throw new Error(
+          payload.message ?? "The public event banner could not be saved.",
+        );
+      }
+      onSaved(payload.banner);
+      onNotice(
+        status === "PUBLISHED"
+          ? `Public banner saved for “${event.title}”.`
+          : `Banner saved as ${status.toLowerCase()}.`,
+      );
+    } catch (saveError) {
+      setError(
+        saveError instanceof Error
+          ? saveError.message
+          : "The public event banner could not be saved.",
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Modal title={`Public banner · ${event.title}`} onClose={onClose}>
+      <form onSubmit={(formEvent) => void save(formEvent)} className="space-y-4">
+        <p className="rounded-xl border bg-muted/40 px-3 py-2 text-xs leading-5 text-muted-foreground">
+          Only the fields below are shown publicly. Use a venue name or general
+          area; eligibility is still enforced by the event’s server-side access
+          settings.
+        </p>
+        <Field
+          label="Organization"
+          name="banner-org-name"
+          placeholder="Integrated Computer Society"
+          required
+          value={orgName}
+          onChange={setOrgName}
+        />
+        <Field
+          label="Public event title"
+          name="banner-title"
+          placeholder="Event title"
+          required
+          value={title}
+          onChange={setTitle}
+        />
+        <Field
+          label="HTTPS banner image URL"
+          name="banner-image-url"
+          placeholder="https://example.org/event-banner.webp"
+          type="url"
+          required
+          value={bannerImageUrl}
+          onChange={setBannerImageUrl}
+        />
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field
+            label="Starts at"
+            name="banner-starts-at"
+            placeholder=""
+            type="datetime-local"
+            required
+            value={startsAt}
+            onChange={setStartsAt}
+          />
+          <Field
+            label="Ends at"
+            name="banner-ends-at"
+            placeholder=""
+            type="datetime-local"
+            required
+            value={endsAt}
+            onChange={setEndsAt}
+          />
+        </div>
+        <Field
+          label="Public venue or general area"
+          name="banner-venue"
+          placeholder="NPC Multipurpose Hall"
+          required
+          value={venue}
+          onChange={setVenue}
+        />
+        <label className="block space-y-2 text-sm font-medium">
+          Audience hint
+          <select
+            value={audienceTag}
+            onChange={(change) =>
+              setAudienceTag(change.target.value as EventBanner["audienceTag"])
+            }
+            className="h-11 w-full rounded-xl border bg-background px-3 text-sm"
+          >
+            <option value="ICS">ICS</option>
+            <option value="CAMPUS_WIDE">Campus-wide</option>
+          </select>
+          <span className="block text-xs font-normal text-muted-foreground">
+            Display only. The server continues to enforce event eligibility.
+          </span>
+        </label>
+        <label className="block space-y-2 text-sm font-medium">
+          Lifecycle
+          <select
+            value={status}
+            onChange={(change) =>
+              setStatus(change.target.value as EventBanner["status"])
+            }
+            className="h-11 w-full rounded-xl border bg-background px-3 text-sm"
+          >
+            <option value="DRAFT">Draft</option>
+            <option value="PUBLISHED">Publish</option>
+            <option value="ARCHIVED">Archive</option>
+          </select>
+        </label>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field
+            label="Publish at (optional)"
+            name="banner-publish-at"
+            placeholder=""
+            type="datetime-local"
+            value={publishAt}
+            onChange={setPublishAt}
+          />
+          <Field
+            label="Expire at (optional)"
+            name="banner-expire-at"
+            placeholder=""
+            type="datetime-local"
+            value={expireAt}
+            onChange={setExpireAt}
+          />
+        </div>
+        <div className="grid items-end gap-4 sm:grid-cols-2">
+          <Field
+            label="Order priority"
+            name="banner-sort-order"
+            placeholder="0"
+            type="number"
+            value={sortOrder}
+            onChange={setSortOrder}
+          />
+          <label className="flex min-h-11 items-center gap-3 text-sm font-medium">
+            <input
+              type="checkbox"
+              className="size-5 accent-primary"
+              checked={isPinned}
+              onChange={(change) => setIsPinned(change.target.checked)}
+            />
+            Pin above other banners
+          </label>
+        </div>
+        {error && (
+          <p role="alert" className="text-sm text-destructive">
+            {error}
+          </p>
+        )}
+        <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+          <Button
+            type="button"
+            variant="outline"
+            disabled={saving}
+            onClick={onClose}
+          >
+            Cancel
+          </Button>
+          <Button type="submit" disabled={saving}>
+            {saving ? <Spinner /> : null}
+            {saving ? "Saving…" : "Save banner"}
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function EventOffersModal({
+  event,
+  onClose,
+  onNotice,
+  onSaved,
+}: {
+  event: AttendanceEvent;
+  onClose: () => void;
+  onNotice: (message: string) => void;
+  onSaved: (eventId: string, offers: EventOffer[]) => void;
+}) {
+  const [offers, setOffers] = useState<EventOffer[]>(event.offers);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  function addOffer() {
+    if (offers.length >= 20) return;
+    const id =
+      typeof crypto !== "undefined" && "randomUUID" in crypto
+        ? crypto.randomUUID()
+        : `offer-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    setOffers((current) => [
+      ...current,
+      { id, title: "", status: "OPEN", maxScans: 1 },
+    ]);
+  }
+
+  function updateOffer(index: number, patch: Partial<EventOffer>) {
+    setOffers((current) =>
+      current.map((offer, offerIndex) =>
+        offerIndex === index ? { ...offer, ...patch } : offer,
+      ),
+    );
+  }
+
+  async function save(formEvent: FormEvent<HTMLFormElement>) {
+    formEvent.preventDefault();
+    if (saving) return;
+    const normalized = offers.map((offer) => ({
+      ...offer,
+      title: offer.title.trim(),
+    }));
+    if (normalized.some((offer) => !offer.title || offer.title.length > 100)) {
+      setError("Each offer needs a title of 1–100 characters.");
+      return;
+    }
+
+    setSaving(true);
+    setError("");
+    try {
+      const response = await apiFetch("/api/admin/events", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id: event.id, offers: normalized }),
+      });
+      const payload = (await response.json().catch(() => ({}))) as {
+        message?: string;
+      };
+      if (!response.ok) {
+        throw new Error(payload.message ?? "Event offers could not be updated.");
+      }
+      onSaved(event.id, normalized);
+      onNotice(`Offers saved for “${event.title}”.`);
+    } catch (saveError) {
+      setError(
+        saveError instanceof Error
+          ? saveError.message
+          : "Event offers could not be updated.",
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Modal title={`Event offers · ${event.title}`} onClose={onClose}>
+      <form onSubmit={(formEvent) => void save(formEvent)} className="space-y-4">
+        <p className="text-sm text-muted-foreground">
+          Offers are selected on a member’s event registration pass. Each
+          included offer can be redeemed once while the event and offer are open.
+          Enable registration in the registration settings before members can
+          select offers. Paid offer collection is not enabled yet.
+        </p>
+        <div className="max-h-[45dvh] space-y-3 overflow-y-auto">
+          {offers.map((offer, index) => (
+            <fieldset key={offer.id} className="space-y-3 border p-3">
+              <legend className="px-1 text-xs font-semibold text-muted-foreground">
+                One-time offer · {offer.maxScans} scan
+              </legend>
+              <Input
+                value={offer.title}
+                onChange={(change) =>
+                  updateOffer(index, { title: change.target.value })
+                }
+                maxLength={100}
+                required
+                aria-label={`Offer ${index + 1} title`}
+                placeholder="Offer or activity name"
+              />
+              <label className="block space-y-1 text-xs font-medium">
+                Expires at (optional)
+                <Input
+                  type="datetime-local"
+                  value={offer.expiresAt ? toLocalInputValue(offer.expiresAt) : ""}
+                  onChange={(change) =>
+                    updateOffer(index, {
+                      expiresAt: change.target.value
+                        ? new Date(change.target.value).toISOString()
+                        : undefined,
+                    })
+                  }
+                />
+              </label>
+              <div className="flex items-center justify-between gap-3">
+                <label className="flex min-h-11 items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    className="size-4 accent-primary"
+                    checked={offer.status === "OPEN"}
+                    onChange={(change) =>
+                      updateOffer(index, {
+                        status: change.target.checked ? "OPEN" : "CLOSED",
+                      })
+                    }
+                  />
+                  Available
+                </label>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() =>
+                    setOffers((current) =>
+                      current.filter((_, offerIndex) => offerIndex !== index),
+                    )
+                  }
+                >
+                  Remove
+                </Button>
+              </div>
+            </fieldset>
+          ))}
+          {offers.length === 0 && (
+            <p className="border border-dashed p-4 text-sm text-muted-foreground">
+              No offers configured for this event.
+            </p>
+          )}
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          onClick={addOffer}
+          disabled={offers.length >= 20}
+        >
+          <Plus size={16} /> Add offer
+        </Button>
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+        <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+          <Button type="button" variant="outline" disabled={saving} onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" disabled={saving}>
+            {saving ? <Spinner /> : null}
+            {saving ? "Saving…" : "Save offers"}
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function OfferSelectionModal({
+  event,
+  onClose,
+  onRegister,
+}: {
+  event: AttendanceEvent;
+  onClose: () => void;
+  onRegister: (offerIds: string[]) => void;
+}) {
+  const now = useClientClock();
+  const availableOffers = event.offers.filter(
+    (offer) =>
+      offer.status === "OPEN" &&
+      (!offer.expiresAt || now === null || Date.parse(offer.expiresAt) > now),
+  );
+  const [selected, setSelected] = useState<string[]>([]);
+
+  return (
+    <Modal title={`Choose event offers · ${event.title}`} onClose={onClose}>
+      <div className="space-y-3">
+        <p className="text-sm text-muted-foreground">
+          Only offers selected here will be attached to your pass and eligible
+          for one-time redemption.
+        </p>
+        <div className="max-h-[45dvh] divide-y overflow-y-auto border">
+          {availableOffers.map((offer) => (
+            <label
+              key={offer.id}
+              className="flex min-h-12 cursor-pointer items-center gap-3 px-3 py-2 text-sm"
+            >
+              <input
+                type="checkbox"
+                className="size-4 accent-primary"
+                checked={selected.includes(offer.id)}
+                onChange={(change) =>
+                  setSelected((current) =>
+                    change.target.checked
+                      ? [...current, offer.id]
+                      : current.filter((id) => id !== offer.id),
+                  )
+                }
+              />
+              <span className="min-w-0 flex-1">{offer.title}</span>
+              <span className="shrink-0 text-xs text-muted-foreground">
+                {offer.expiresAt
+                  ? `Until ${formatTime(offer.expiresAt)} · redeem once`
+                  : "Redeem once"}
+              </span>
+            </label>
+          ))}
+        </div>
+        <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+          <Button type="button" variant="outline" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="button" onClick={() => onRegister(selected)}>
+            Register with {selected.length} offer{selected.length === 1 ? "" : "s"}
+          </Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 function Overview({
   events,
   canManage,
@@ -1477,7 +2342,7 @@ function Overview({
             <button
               type="button"
               onClick={onCreate}
-              className="flex w-full items-center justify-center gap-2 rounded-none bg-primary px-4 py-2.5 text-sm font-semibold text-white sm:w-auto"
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-primary/90 sm:w-auto"
             >
               <Plus size={18} /> Create event
             </button>
@@ -1502,7 +2367,7 @@ function Overview({
           detail={active?.title ?? "No event is open"}
         />
       </div>
-      <div className="mt-8 rounded-none border bg-card p-4 sm:p-6">
+      <div className="mt-8 rounded-2xl border bg-card p-4 sm:p-6">
         <div className="flex items-center justify-between">
           <div>
             <h2 className="font-bold">Events</h2>
@@ -1517,8 +2382,8 @@ function Overview({
         </div>
         <div className="mt-5 space-y-3">
           {events.slice(0, 5).map((event) => (
-            <div key={event.id} className="flex flex-wrap items-center gap-3 rounded-none border border-slate-100 px-4 py-3">
-              <span className="size-2 rounded-none bg-emerald-500" />
+            <div key={event.id} className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-100 px-4 py-3">
+              <span className="size-2 rounded-full bg-emerald-500" />
               <span className="min-w-0 flex-1 truncate text-sm font-semibold">{event.title}</span>
               <Status status={event.status} />
               <span className="text-xs text-muted-foreground">{event.present} present</span>
@@ -1568,6 +2433,11 @@ function EventsView({
   onRegister,
   onCancelRegistration,
   onRegistrationRequest,
+  onOffersRequest,
+  onReportRequest,
+  onAccessRequest,
+  bannerStatuses,
+  onBannerRequest,
 }: {
   events: AttendanceEvent[];
   search: string;
@@ -1584,6 +2454,11 @@ function EventsView({
   onRegister?: (event: AttendanceEvent) => void;
   onCancelRegistration?: (event: AttendanceEvent) => void;
   onRegistrationRequest?: (event: AttendanceEvent) => void;
+  onOffersRequest?: (event: AttendanceEvent) => void;
+  onReportRequest: (event: AttendanceEvent) => void;
+  onAccessRequest: (event: AttendanceEvent) => void;
+  bannerStatuses?: Record<string, EventBanner["status"]>;
+  onBannerRequest?: (event: AttendanceEvent) => void;
 }) {
   return (
     <>
@@ -1596,7 +2471,7 @@ function EventsView({
             <button
               type="button"
               onClick={onCreate}
-              className="flex w-full items-center justify-center gap-2 rounded-none bg-primary px-4 py-2.5 text-sm font-semibold text-white sm:w-auto"
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-primary/90 sm:w-auto"
             >
               <Plus size={18} /> Create event
             </button>
@@ -1621,6 +2496,16 @@ function EventsView({
                 <div className="flex flex-wrap items-center gap-3">
                   <h2 className="min-w-0 text-base font-bold sm:text-lg">{event.title}</h2>
                   <Status status={event.status} />
+                  {event.visibility !== "public" && (
+                    <span className="border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-muted-foreground">
+                      {event.visibility}
+                    </span>
+                  )}
+                  {canManage && (
+                    <span className="rounded-full border px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-muted-foreground">
+                      Banner · {bannerStatuses?.[event.id] ?? "none"}
+                    </span>
+                  )}
                   {canManage && (
                     <span className="text-xs text-muted-foreground">{event.present} present</span>
                   )}
@@ -1635,7 +2520,7 @@ function EventsView({
                   {event.modes.map((mode) => (
                     <span
                       key={mode}
-                      className="rounded-none bg-secondary px-2.5 py-1 text-xs font-medium text-muted-foreground"
+                      className="rounded-full bg-secondary px-2.5 py-1 text-xs font-medium text-muted-foreground"
                     >
                       {mode}
                     </span>
@@ -1672,7 +2557,7 @@ function EventsView({
                     value={event.status}
                     disabled={pendingStatusId === event.id}
                     onChange={(item) => void onStatusChange(event.id, item.target.value as EventStatus)}
-                    className="h-11 rounded-none border bg-card px-3 text-base font-semibold disabled:opacity-60 sm:h-9 sm:text-xs"
+                    className="h-11 rounded-xl border bg-card px-3 text-base font-semibold transition-colors hover:bg-accent disabled:opacity-60 sm:h-11 sm:text-xs"
                     aria-label={`Change status for ${event.title}`}
                   >
                     <option>DRAFT</option>
@@ -1691,6 +2576,53 @@ function EventsView({
                     onClick={() => onRegistrationRequest(event)}
                   >
                     <ClipboardText size={17} />
+                  </Button>
+                )}
+                {canManage && onOffersRequest && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label={`Manage offers for ${event.title}`}
+                    title={`${event.offers.length} offer(s)`}
+                    onClick={() => onOffersRequest(event)}
+                  >
+                    <IdentificationCard size={17} />
+                  </Button>
+                )}
+                {canManage && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label={`Event visibility and allowlist for ${event.title}`}
+                    title={`Visibility: ${event.visibility}`}
+                    onClick={() => onAccessRequest(event)}
+                  >
+                    <ShieldCheck size={17} />
+                  </Button>
+                )}
+                {canManage && onBannerRequest && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label={`Public banner settings for ${event.title}`}
+                    title="Public banner settings"
+                    onClick={() => onBannerRequest(event)}
+                  >
+                    <Megaphone size={17} />
+                  </Button>
+                )}
+                {canManage && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => onReportRequest(event)}
+                  >
+                    <Printer size={15} />
+                    {event.status === "CLOSED" ? "Print report" : "Draft preview"}
                   </Button>
                 )}
                 {canManage && (
@@ -1754,11 +2686,630 @@ function EventsView({
 function operatorAccessLabel(result?: EventOperatorAccess): string {
   if (!result || result.status === "checking") return "Checking";
   if (result.status === "allowed") return "Can scan";
+  if (result.status === "upcoming" || result.reason === "upcoming") return "Scheduled";
   if (result.reason === "expired" || result.status === "expired") return "Expired";
   if (result.reason === "revoked") return "Revoked";
   if (result.reason === "error") return "Unavailable";
   if (result.reason === "missing_permission") return "No scan permission";
   return "No access";
+}
+
+type OperatorPermissionInfo = {
+  key: string;
+  label: string;
+  description: string;
+};
+
+type AdminOperatorAssignment = {
+  id: number;
+  user_id: number;
+  name: string;
+  avatar_url?: string | null;
+  student_id?: string | null;
+  serial?: string | null;
+  role?: string | null;
+  permissions: string[];
+  resource_type: string;
+  resource_id?: string | null;
+  status: "active" | "scheduled" | "expired" | "suspended" | "revoked";
+  starts_at?: string | null;
+  expires_at?: string | null;
+  assigned_by?: string | null;
+  assigned_at?: string | null;
+  revoked_by?: string | null;
+  revoked_at?: string | null;
+  expired_at?: string | null;
+  reason?: string | null;
+};
+
+type OperatorAssignmentPage = {
+  current_page: number;
+  last_page: number;
+  total: number;
+};
+
+function exactTimestamp(value?: string | null): string {
+  if (!value) return "Not set";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? value
+    : `${date.toLocaleString()} (${date.toISOString()})`;
+}
+
+function AdminOperatorsView({ events }: { events: AttendanceEvent[] }) {
+  const [assignments, setAssignments] = useState<AdminOperatorAssignment[]>([]);
+  const [permissionCatalog, setPermissionCatalog] = useState<OperatorPermissionInfo[]>([]);
+  const [pageMeta, setPageMeta] = useState<OperatorAssignmentPage>({
+    current_page: 1,
+    last_page: 1,
+    total: 0,
+  });
+  const [searchInput, setSearchInput] = useState("");
+  const [search, setSearch] = useState("");
+  const [status, setStatus] = useState("all");
+  const [page, setPage] = useState(1);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [selected, setSelected] = useState<AdminOperatorAssignment | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [editStartsAt, setEditStartsAt] = useState("");
+  const [editExpiresAt, setEditExpiresAt] = useState("");
+  const [editPermissions, setEditPermissions] = useState<string[]>([]);
+  const [editReason, setEditReason] = useState("");
+  const [revokeReason, setRevokeReason] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const loadAssignments = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const params = new URLSearchParams({
+        status,
+        page: String(page),
+        ...(search ? { search } : {}),
+      });
+      const response = await apiFetch(`/api/admin/operators?${params}`, {
+        cache: "no-store",
+      });
+      const payload = (await response.json().catch(() => ({}))) as {
+        data?: AdminOperatorAssignment[];
+        meta?: OperatorAssignmentPage;
+        permission_catalog?: OperatorPermissionInfo[];
+        message?: string;
+      };
+      if (!response.ok || !Array.isArray(payload.data)) {
+        throw new Error(payload.message ?? "Operator assignments could not be loaded.");
+      }
+      setAssignments(payload.data);
+      setPermissionCatalog(
+        Array.isArray(payload.permission_catalog) ? payload.permission_catalog : [],
+      );
+      if (payload.meta) setPageMeta(payload.meta);
+    } catch (loadError) {
+      setError(
+        loadError instanceof Error
+          ? loadError.message
+          : "Operator assignments could not be loaded.",
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [page, search, status]);
+
+  useEffect(() => {
+    queueMicrotask(() => void loadAssignments());
+  }, [loadAssignments]);
+
+  function openAssignment(assignment: AdminOperatorAssignment) {
+    setSelected(assignment);
+    setEditing(false);
+    setEditStartsAt(toDateTimeLocal(assignment.starts_at));
+    setEditExpiresAt(toDateTimeLocal(assignment.expires_at));
+    setEditPermissions(assignment.permissions);
+    setEditReason("");
+    setRevokeReason("");
+  }
+
+  async function saveAssignment(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selected || busy) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const response = await apiFetch("/api/admin/operators", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          assignmentId: selected.id,
+          permissions: editPermissions,
+          startsAt: editStartsAt ? new Date(editStartsAt).toISOString() : null,
+          expiresAt: new Date(editExpiresAt).toISOString(),
+          reason: editReason,
+        }),
+      });
+      const payload = (await response.json().catch(() => ({}))) as {
+        data?: {
+          status?: AdminOperatorAssignment["status"];
+          permissions?: string[];
+          starts_at?: string | null;
+          expires_at?: string | null;
+        };
+        message?: string;
+      };
+      if (!response.ok || !payload.data) {
+        throw new Error(payload.message ?? "Operator assignment could not be updated.");
+      }
+      const updated = { ...selected, ...payload.data };
+      setSelected(updated);
+      setAssignments((current) =>
+        current.map((item) => (item.id === updated.id ? updated : item)),
+      );
+      setEditing(false);
+      setNotice("Operator schedule and permissions were updated.");
+    } catch (saveError) {
+      setError(
+        saveError instanceof Error
+          ? saveError.message
+          : "Operator assignment could not be updated.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function revokeAssignment() {
+    if (!selected || busy) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const response = await apiFetch("/api/admin/operators", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          assignmentId: selected.id,
+          reason: revokeReason,
+        }),
+      });
+      const payload = (await response.json().catch(() => ({}))) as {
+        data?: { status?: AdminOperatorAssignment["status"]; revoked_at?: string };
+        message?: string;
+      };
+      if (!response.ok || !payload.data) {
+        throw new Error(payload.message ?? "Operator access could not be revoked.");
+      }
+      const updated = {
+        ...selected,
+        status: payload.data.status ?? "revoked",
+        revoked_at: payload.data.revoked_at ?? new Date().toISOString(),
+      };
+      setSelected(updated);
+      setAssignments((current) =>
+        current.map((item) => (item.id === updated.id ? updated : item)),
+      );
+      setNotice("Operator access was revoked.");
+      setRevokeReason("");
+    } catch (revokeError) {
+      setError(
+        revokeError instanceof Error
+          ? revokeError.message
+          : "Operator access could not be revoked.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const selectedEvent = selected?.resource_id
+    ? events.find((event) => event.id === selected.resource_id)
+    : undefined;
+  const selectedPermissions = new Set(selected?.permissions ?? []);
+  const canEdit =
+    selected?.status === "active" || selected?.status === "scheduled";
+  const canRevoke =
+    selected?.status !== "revoked" && selected?.status !== "expired";
+
+  return (
+    <>
+      <PageHeader
+        eyebrow="Admin workspace · Access"
+        title="Operators & Access"
+        description="Review OnePass operator assignments, schedules, scope, and access state."
+        action={
+          <Button
+            type="button"
+            variant="outline"
+            className="w-full sm:w-auto"
+            onClick={() => void loadAssignments()}
+            disabled={loading}
+          >
+            {loading ? <Spinner /> : <ArrowClockwise size={16} />}
+            Refresh
+          </Button>
+        }
+      />
+
+      <section className="border bg-card p-4 sm:p-5" aria-label="Filter operator assignments">
+        <form
+          className="flex flex-col gap-3 sm:flex-row"
+          onSubmit={(event) => {
+            event.preventDefault();
+            setPage(1);
+            setSearch(searchInput.trim());
+          }}
+        >
+          <div className="relative min-w-0 flex-1">
+            <MagnifyingGlass
+              size={17}
+              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <Input
+              value={searchInput}
+              onChange={(event) => setSearchInput(event.target.value)}
+              placeholder="Search name, ID, serial, scope, or role"
+              aria-label="Search operator assignments"
+              className="pl-9"
+            />
+          </div>
+          <label className="sr-only" htmlFor="operator-status-filter">
+            Filter by assignment status
+          </label>
+          <select
+            id="operator-status-filter"
+            value={status}
+            onChange={(event) => {
+              setPage(1);
+              setStatus(event.target.value);
+            }}
+            className="min-h-10 border bg-background px-3 text-sm"
+          >
+            <option value="all">All states</option>
+            <option value="active">Active</option>
+            <option value="scheduled">Scheduled / Upcoming</option>
+            <option value="expired">Expired</option>
+            <option value="suspended">Suspended account</option>
+            <option value="revoked">Revoked</option>
+          </select>
+          <Button type="submit" variant="outline" disabled={loading}>
+            Search
+          </Button>
+        </form>
+      </section>
+
+      {error && (
+        <div className="mt-4 flex items-center justify-between gap-3 border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm" role="alert">
+          <span>{error}</span>
+          <Button type="button" size="sm" variant="outline" onClick={() => void loadAssignments()}>
+            Retry
+          </Button>
+        </div>
+      )}
+      {notice && (
+        <div className="mt-4 border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm text-emerald-900" role="status">
+          {notice}
+        </div>
+      )}
+
+      <section className="mt-4 border bg-card" aria-label="Assigned operators">
+        {loading ? (
+          <div className="space-y-3 p-5" role="status" aria-label="Loading operator assignments">
+            <Skeleton className="h-14 w-full" />
+            <Skeleton className="h-14 w-full" />
+            <Skeleton className="h-14 w-full" />
+          </div>
+        ) : assignments.length === 0 ? (
+          <p className="p-6 text-sm text-muted-foreground">
+            No operator assignments match these filters.
+          </p>
+        ) : (
+          <ul className="divide-y">
+            {assignments.map((assignment) => {
+              const event = assignment.resource_id
+                ? events.find((item) => item.id === assignment.resource_id)
+                : undefined;
+              return (
+                <li key={assignment.id}>
+                  <button
+                    type="button"
+                    onClick={() => openAssignment(assignment)}
+                    className="flex min-h-20 w-full flex-wrap items-center gap-3 px-4 py-4 text-left transition-colors hover:bg-muted/50 sm:px-5"
+                    aria-label={`View access for ${assignment.name}, ${assignment.serial ?? assignment.student_id ?? "no ID"}`}
+                  >
+                    {assignment.avatar_url ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={assignment.avatar_url}
+                        alt=""
+                        referrerPolicy="no-referrer"
+                        className="size-11 shrink-0 border object-cover"
+                      />
+                    ) : (
+                      <span className="grid size-11 shrink-0 place-items-center border bg-muted text-sm font-bold">
+                        {assignment.name.slice(0, 1).toUpperCase()}
+                      </span>
+                    )}
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-semibold">{assignment.name}</span>
+                      <span className="mt-1 block truncate text-xs text-muted-foreground">
+                        {assignment.serial ?? assignment.student_id ?? "No member ID"}
+                        {" · "}
+                        {event?.title ?? `${assignment.resource_type}${assignment.resource_id ? ` · ${assignment.resource_id}` : ""}`}
+                      </span>
+                    </span>
+                    <span className="hidden min-w-40 text-xs text-muted-foreground md:block">
+                      {assignment.starts_at ? formatTime(assignment.starts_at) : "No start"}
+                      {" – "}
+                      {assignment.expires_at ? formatTime(assignment.expires_at) : "No expiry"}
+                    </span>
+                    <OperatorStatusBadge status={assignment.status} />
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {!loading && pageMeta.total > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3 text-xs text-muted-foreground">
+            <span>
+              {pageMeta.total} assignment{pageMeta.total === 1 ? "" : "s"} · page {pageMeta.current_page} of {pageMeta.last_page}
+            </span>
+            <div className="flex gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={page <= 1 || loading}
+                onClick={() => setPage((current) => Math.max(1, current - 1))}
+              >
+                Previous
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={page >= pageMeta.last_page || loading}
+                onClick={() => setPage((current) => current + 1)}
+              >
+                Next
+              </Button>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {selected && (
+        <Modal
+          title="Operator access"
+          onClose={() => {
+            if (!busy) {
+              setSelected(null);
+              setEditing(false);
+            }
+          }}
+        >
+          <div className="space-y-5">
+            <div className="flex items-center gap-3">
+              {selected.avatar_url ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={selected.avatar_url}
+                  alt=""
+                  referrerPolicy="no-referrer"
+                  className="size-14 border object-cover"
+                />
+              ) : (
+                <span className="grid size-14 place-items-center border bg-muted text-lg font-bold">
+                  {selected.name.slice(0, 1).toUpperCase()}
+                </span>
+              )}
+              <div className="min-w-0 flex-1">
+                <p className="truncate font-semibold">{selected.name}</p>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {selected.student_id ? `ID ${selected.student_id}` : "No student ID"}
+                  {selected.serial ? ` · ${selected.serial}` : ""}
+                </p>
+                <OperatorStatusBadge status={selected.status} />
+              </div>
+            </div>
+
+            <dl className="grid gap-3 border-y py-4 text-sm sm:grid-cols-2">
+              <OperatorDetail label="Assigned scope" value={selectedEvent?.title ?? `${selected.resource_type}${selected.resource_id ? ` · ${selected.resource_id}` : ""}`} />
+              <OperatorDetail label="Role" value={selected.role || "No role label"} />
+              <OperatorDetail label="Assigned by" value={selected.assigned_by || "Unknown"} />
+              <OperatorDetail label="Assigned at" value={exactTimestamp(selected.assigned_at)} />
+              <OperatorDetail label="Starts at" value={exactTimestamp(selected.starts_at)} />
+              <OperatorDetail label="Expires at" value={exactTimestamp(selected.expires_at)} />
+              {selected.status === "revoked" && (
+                <>
+                  <OperatorDetail label="Revoked by" value={selected.revoked_by || "Unknown"} />
+                  <OperatorDetail label="Revoked at" value={exactTimestamp(selected.revoked_at)} />
+                </>
+              )}
+              {selected.reason && (
+                <div className="sm:col-span-2">
+                  <dt className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Reason / audit note</dt>
+                  <dd className="mt-1 break-words">{selected.reason}</dd>
+                </div>
+              )}
+            </dl>
+
+            <section>
+              <h3 className="text-sm font-semibold">Permission breakdown</h3>
+              <ul className="mt-2 space-y-2">
+                {permissionCatalog.map((permission) => {
+                  const granted = selectedPermissions.has(permission.key);
+                  return (
+                    <li key={permission.key} className="flex items-start gap-2 border p-3 text-xs">
+                      <span className={granted ? "font-bold text-emerald-700" : "font-semibold text-muted-foreground"}>
+                        {granted ? "Allowed" : "Not granted"}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block font-semibold">{permission.label}</span>
+                        <code className="text-[10px] text-muted-foreground">{permission.key}</code>
+                        {permission.description && (
+                          <span className="mt-1 block text-muted-foreground">{permission.description}</span>
+                        )}
+                      </span>
+                    </li>
+                  );
+                })}
+                {permissionCatalog.length === 0 && selected.permissions.map((permission) => (
+                  <li key={permission} className="border p-3 text-xs">
+                    <span className="font-semibold text-emerald-700">Allowed</span>
+                    <code className="ml-2">{permission}</code>
+                  </li>
+                ))}
+              </ul>
+            </section>
+
+            {error && <p className="border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm" role="alert">{error}</p>}
+            {notice && <p className="border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm text-emerald-900" role="status">{notice}</p>}
+
+            {editing && (
+              <form className="space-y-4 border-t pt-4" onSubmit={(event) => void saveAssignment(event)}>
+                <fieldset>
+                  <legend className="text-sm font-semibold">Update permissions</legend>
+                  <div className="mt-2 space-y-2">
+                    {permissionCatalog.map((permission) => (
+                      <label key={permission.key} className="flex items-start gap-2 text-sm">
+                        <input
+                          type="checkbox"
+                          checked={editPermissions.includes(permission.key)}
+                          onChange={(event) =>
+                            setEditPermissions((current) =>
+                              event.target.checked
+                                ? [...new Set([...current, permission.key])]
+                                : current.filter((key) => key !== permission.key),
+                            )
+                          }
+                        />
+                        <span>{permission.label} <code className="text-[10px] text-muted-foreground">{permission.key}</code></span>
+                      </label>
+                    ))}
+                    {permissionCatalog.length === 0 && (
+                      <p className="text-xs text-muted-foreground">
+                        No permission catalog was provided for this application.
+                      </p>
+                    )}
+                  </div>
+                </fieldset>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <Label htmlFor="operator-edit-start">Starts at</Label>
+                    <Input
+                      id="operator-edit-start"
+                      type="datetime-local"
+                      value={editStartsAt}
+                      onChange={(event) => setEditStartsAt(event.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <Label htmlFor="operator-edit-expiry">Expires at</Label>
+                    <Input
+                      id="operator-edit-expiry"
+                      type="datetime-local"
+                      required
+                      value={editExpiresAt}
+                      onChange={(event) => setEditExpiresAt(event.target.value)}
+                    />
+                  </div>
+                </div>
+                <div>
+                  <Label htmlFor="operator-edit-reason">Audit note</Label>
+                  <Input
+                    id="operator-edit-reason"
+                    value={editReason}
+                    maxLength={1000}
+                    onChange={(event) => setEditReason(event.target.value)}
+                    placeholder="Reason for this change"
+                  />
+                </div>
+                <div className="flex flex-wrap justify-end gap-2">
+                  <Button type="button" variant="outline" onClick={() => setEditing(false)} disabled={busy}>
+                    Cancel
+                  </Button>
+                  <Button type="submit" disabled={busy || editPermissions.length === 0}>
+                    {busy ? <Spinner /> : null}
+                    Save changes
+                  </Button>
+                </div>
+              </form>
+            )}
+
+            {!editing && (
+              <div className="space-y-3 border-t pt-4">
+                {canEdit && (
+                  <Button type="button" variant="outline" onClick={() => setEditing(true)} disabled={busy} className="w-full">
+                    Update schedule & permissions
+                  </Button>
+                )}
+                {canRevoke && (
+                  <>
+                    <div>
+                      <Label htmlFor="operator-revoke-reason">Revocation reason (optional)</Label>
+                      <Input
+                        id="operator-revoke-reason"
+                        value={revokeReason}
+                        maxLength={1000}
+                        onChange={(event) => setRevokeReason(event.target.value)}
+                        placeholder="Reason for immediate revocation"
+                      />
+                    </div>
+                    <Button type="button" variant="destructive" onClick={() => void revokeAssignment()} disabled={busy} className="w-full">
+                      {busy ? <Spinner /> : null}
+                      Revoke operator access
+                    </Button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        </Modal>
+      )}
+    </>
+  );
+}
+
+function toDateTimeLocal(value?: string | null): string {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
+  return local.toISOString().slice(0, 16);
+}
+
+function OperatorStatusBadge({ status }: { status: AdminOperatorAssignment["status"] }) {
+  const styles: Record<AdminOperatorAssignment["status"], string> = {
+    active: "border-emerald-300 bg-emerald-50 text-emerald-800",
+    scheduled: "border-blue-300 bg-blue-50 text-blue-800",
+    expired: "border-slate-300 bg-slate-100 text-slate-700",
+    suspended: "border-amber-300 bg-amber-50 text-amber-900",
+    revoked: "border-rose-300 bg-rose-50 text-rose-800",
+  };
+  const labels: Record<AdminOperatorAssignment["status"], string> = {
+    active: "Active",
+    scheduled: "Scheduled / Upcoming",
+    expired: "Expired",
+    suspended: "Suspended",
+    revoked: "Revoked",
+  };
+  return (
+    <span className={`inline-flex shrink-0 border px-2 py-1 text-[10px] font-bold uppercase tracking-wide ${styles[status]}`}>
+      {labels[status]}
+    </span>
+  );
+}
+
+function OperatorDetail({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="min-w-0">
+      <dt className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{label}</dt>
+      <dd className="mt-1 break-words text-sm">{value}</dd>
+    </div>
+  );
 }
 
 function OperatorsView({ events, isAdmin }: { events: AttendanceEvent[]; isAdmin: boolean }) {
@@ -1775,6 +3326,8 @@ function OperatorsView({ events, isAdmin }: { events: AttendanceEvent[]; isAdmin
   const assignedCount = isAdmin
     ? selectable.length
     : selectable.filter((event) => eventAccess[event.id]?.status === "allowed").length;
+
+  if (isAdmin) return <AdminOperatorsView events={events} />;
 
   return (
     <>
@@ -1852,6 +3405,9 @@ function OperatorsView({ events, isAdmin }: { events: AttendanceEvent[]; isAdmin
                     <p className="mt-0.5 text-xs text-muted-foreground">
                       {event.venue} · {event.status.toLowerCase()}
                       {result?.role ? ` · ${result.role}` : ""}
+                      {result?.startsAt
+                        ? ` · from ${formatTime(new Date(result.startsAt).toISOString())}`
+                        : ""}
                       {result?.expiresAt
                         ? ` · until ${formatTime(new Date(result.expiresAt).toISOString())}`
                         : ""}
@@ -1913,15 +3469,32 @@ function CheckInView({
   const [selfLinkBusy, setSelfLinkBusy] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [scanProfile, setScanProfile] = useState<{
+    displayName: string;
+    action: string;
+  } | null>(null);
   const { getEventAccess, refreshEvent, refreshing } = useOperatorAccess();
   const videoRef = useRef<HTMLVideoElement>(null);
   const controlsRef = useRef<{ stop: () => void } | null>(null);
   const firedRef = useRef(false);
   const cancelledRef = useRef(false);
+  const [offerSelection, setOfferSelection] = useState<{
+    eventId: string;
+    offerId: string;
+  } | null>(null);
+  const now = useClientClock();
 
   const openEvents = events.filter((event) => event.status === "OPEN");
   const selectedEventId =
     eventId || openEvents[0]?.id || "";
+  const selectedEvent = events.find((event) => event.id === selectedEventId);
+  const availableOffers = (selectedEvent?.offers ?? []).filter(
+    (offer) =>
+      offer.status === "OPEN" &&
+      (!offer.expiresAt || now === null || Date.parse(offer.expiresAt) > now),
+  );
+  const selectedOfferId =
+    offerSelection?.eventId === selectedEventId ? offerSelection.offerId : "";
 
   // Read the shell-level cached access for this event. When the operator
   // already has a verified result, the scanner renders immediately with no
@@ -1955,6 +3528,7 @@ function CheckInView({
   }
 
   async function submitPayloadInner(qrPayload: string) {
+    setScanProfile(null);
     const response = await apiFetch("/api/checkin", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -1962,17 +3536,30 @@ function CheckInView({
         eventId: selectedEventId,
         method: "QR_SCAN",
         qrPayload,
+        ...(selectedOfferId ? { offerId: selectedOfferId } : {}),
       }),
     });
     const payload = (await response.json().catch(() => ({}))) as {
       message?: string;
       verificationRef?: string;
       displayName?: string;
+      status?: string;
+      offerTitle?: string;
     };
-    if (response.ok) onCheckedIn?.();
+    if (response.ok && !selectedOfferId) onCheckedIn?.();
+    if (response.ok) {
+      setScanProfile({
+        displayName: payload.displayName ?? "Verified OnePass member",
+        action: selectedOfferId
+          ? `Offer redeemed${payload.offerTitle ? `: ${payload.offerTitle}` : ""}.`
+          : "Attendance recorded.",
+      });
+    }
     onNotice(
       response.ok
-        ? `Check-in accepted${payload.displayName ? ` — ${payload.displayName}` : ""}${payload.verificationRef ? ` · ${payload.verificationRef}` : ""}.`
+        ? selectedOfferId
+          ? "OnePass verification accepted. Offer redeemed."
+          : "OnePass verification accepted. Attendance recorded."
         : payload.message ?? "Check-in was rejected.",
     );
   }
@@ -2097,16 +3684,16 @@ function CheckInView({
       <PageHeader
         eyebrow="AdminShell · Check-in"
         title="Check-in station"
-        description="Scan a member QR to record attendance."
+        description="Record attendance or redeem an offer included on a member’s event pass."
       />
-      <section className="rounded-none border bg-card p-4 sm:p-6">
+      <section className="rounded-2xl border bg-card p-4 sm:p-6">
         <label className="block text-sm font-semibold">
           Event
           <select
             value={selectedEventId}
             onChange={(event) => onEventIdChange(event.target.value)}
             disabled={scanning || openEvents.length === 0}
-            className="mt-2 h-11 w-full rounded-none border border-input px-3 text-base disabled:opacity-60 sm:text-sm"
+            className="mt-2 h-11 w-full rounded-xl border border-input bg-background/70 px-3 text-base disabled:opacity-60 sm:text-sm"
           >
             <option value="">Select an OPEN event</option>
             {openEvents.map((event) => (
@@ -2117,8 +3704,33 @@ function CheckInView({
           </select>
         </label>
 
+        {availableOffers.length > 0 && (
+          <label className="mt-4 block text-sm font-semibold">
+            Scan action
+            <select
+              value={selectedOfferId}
+              onChange={(change) =>
+                setOfferSelection(
+                  change.target.value
+                    ? { eventId: selectedEventId, offerId: change.target.value }
+                    : null,
+                )
+              }
+              disabled={scanning || submitting}
+              className="mt-2 h-11 w-full rounded-xl border border-input bg-background/70 px-3 text-base sm:text-sm"
+            >
+              <option value="">Record attendance</option>
+              {availableOffers.map((offer) => (
+                <option key={offer.id} value={offer.id}>
+                  Redeem once · {offer.title}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+
         {openEvents.length === 0 && (
-          <p className="mt-4 flex items-start gap-2 rounded-none border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+          <p className="mt-4 flex items-start gap-2 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950">
             <WarningCircle size={18} className="mt-0.5 shrink-0" />
             <span>
               No event is OPEN right now. An administrator must open an event
@@ -2129,7 +3741,7 @@ function CheckInView({
 
         {selectedEventId && (
           <p
-            className={`mt-4 flex items-start gap-2 rounded-none border px-4 py-3 text-sm ${
+            className={`mt-4 flex items-start gap-2 rounded-2xl border px-4 py-3 text-sm ${
               accessState === "allowed"
                 ? "border-emerald-200 bg-emerald-50 text-emerald-950"
                 : accessState === "denied"
@@ -2252,13 +3864,43 @@ function CheckInView({
               </div>
             </form>
 
+            {scanProfile && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="mx-auto mt-5 flex w-full max-w-xl items-center gap-4 rounded-2xl border border-emerald-300/70 bg-emerald-50 p-4 text-emerald-950 shadow-sm"
+              >
+                <span
+                  aria-hidden="true"
+                  className="grid size-12 shrink-0 place-items-center rounded-full bg-emerald-700 text-sm font-bold text-white"
+                >
+                  {scanProfile.displayName
+                    .split(/\s+/)
+                    .slice(0, 2)
+                    .map((part) => part.charAt(0).toUpperCase())
+                    .join("") || "OP"}
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-[10px] font-bold uppercase tracking-[0.16em] text-emerald-800">
+                    OnePass verified profile
+                  </span>
+                  <span className="mt-1 block truncate text-base font-semibold">
+                    {scanProfile.displayName}
+                  </span>
+                  <span className="mt-0.5 block text-xs text-emerald-800">
+                    {scanProfile.action}
+                  </span>
+                </span>
+              </div>
+            )}
+
             {isAdmin && (
               <div className="mx-auto mt-6 grid w-full max-w-xl gap-5 border-t pt-5 lg:grid-cols-2">
                 <form className="space-y-2" onSubmit={(event) => void submitManualCheckIn(event)}>
                   <p className="text-sm font-semibold">Manual admin check-in</p>
                   <p className="text-xs text-muted-foreground">Use only when the member cannot present a QR. The reason and administrator identity are audited.</p>
                   <Label htmlFor="manual-member-id">OnePass member ID</Label>
-                  <Input id="manual-member-id" value={manualMemberId} onChange={(event) => setManualMemberId(event.target.value)} placeholder="Member identifier" required />
+                  <Input id="manual-member-id" value={manualMemberId} onChange={(event) => setManualMemberId(event.target.value)} placeholder="Enter user ID (sub) for private events" required />
                   <Label htmlFor="manual-checkin-reason">Reason</Label>
                   <Input id="manual-checkin-reason" value={manualReason} onChange={(event) => setManualReason(event.target.value)} placeholder="e.g. QR unreadable at the gate" minLength={5} required />
                   <Button type="submit" variant="outline" disabled={manualBusy || !manualMemberId.trim() || manualReason.trim().length < 5}>{manualBusy ? <Spinner /> : null}{manualBusy ? "Recording…" : "Record manually"}</Button>
@@ -2365,6 +4007,11 @@ function PassView({
                 Registered {ticket.registeredAt ? formatTime(ticket.registeredAt) : ""}
                 {ticket.status ? ` · Event ${ticket.status.toLowerCase()}` : ""}
               </p>
+              {ticket.offers.length > 0 && (
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Included offers: {ticket.offers.map((offer) => offer.title).join(", ")}
+                </p>
+              )}
             </div>
           ))}
         </div>
@@ -2733,13 +4380,15 @@ function SettingsView({
           status={lastDispatch?.status === "sent" ? "Sending" : lastDispatch ? "Attention needed" : "Idle"}
         />
         {health && health.config.missingEnv.length > 0 && (
-          <p className="rounded-none border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-950" role="alert">
+          <p className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-950" role="alert">
             Missing: {health.config.missingEnv.join(", ")}. Set in deployment env, then redeploy.
           </p>
         )}
       </div>
 
-      <section className="mt-8 rounded-none border bg-card p-4 sm:p-6">
+      <PrintHeaderManager onNotice={onNotice} />
+
+      <section className="mt-8 rounded-2xl border bg-card p-4 sm:p-6">
         <h2 className="font-bold">Sync OnePass integration</h2>
         <p className="mt-1 text-sm text-muted-foreground">
           Declares data collection, registers the dashboard card, pushes metrics + health.
@@ -2772,7 +4421,7 @@ function SettingsView({
         )}
       </section>
 
-      <section className="mt-8 rounded-none border bg-card p-4 sm:p-6">
+      <section className="mt-8 rounded-2xl border bg-card p-4 sm:p-6">
         <h2 className="font-bold">Send OnePass notification</h2>
         <p className="mt-1 text-sm text-muted-foreground">
           To administrators, category <code>attendance</code>.
@@ -2935,7 +4584,7 @@ function Status({ status }: { status: EventStatus }) {
   };
   return (
     <span
-      className={`rounded-none px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide ${styles[status]}`}
+      className={`rounded-full px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide ${styles[status]}`}
     >
       {status}
     </span>
@@ -2954,7 +4603,7 @@ function EmptyState({
   action?: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-col items-center rounded-none border border-dashed border-slate-300 bg-card px-6 py-10 text-center">
+    <div className="flex flex-col items-center rounded-2xl border border-dashed border-slate-300 bg-card px-6 py-10 text-center">
       {icon && (
         <div className="grid size-12 place-items-center border bg-accent text-primary [&_svg]:size-6">
           {icon}
@@ -3008,10 +4657,14 @@ function Modal({
   title,
   onClose,
   children,
+  overlayClassName,
+  contentClassName,
 }: {
   title: string;
   onClose: () => void;
   children: React.ReactNode;
+  overlayClassName?: string;
+  contentClassName?: string;
 }) {
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -3023,7 +4676,7 @@ function Modal({
 
   return (
     <div
-      className="fixed inset-0 z-50 grid place-items-center bg-slate-950/40 p-4"
+      className={`fixed inset-0 z-50 grid place-items-center bg-slate-950/40 p-4 ${overlayClassName ?? ""}`}
       role="presentation"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
@@ -3033,7 +4686,7 @@ function Modal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="modal-title"
-        className="max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto rounded-none bg-white p-5 shadow-2xl sm:p-6"
+        className={`max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl sm:p-6 ${contentClassName ?? ""}`}
       >
         <div className="flex items-center justify-between">
           <h2 id="modal-title" className="text-lg font-bold">
@@ -3067,8 +4720,8 @@ function SettingRow({
   status: string;
 }) {
   return (
-    <div className="flex flex-col gap-4 rounded-none border bg-card p-5 sm:flex-row sm:items-center">
-      <div className="grid size-10 place-items-center rounded-none bg-accent text-primary">
+    <div className="flex flex-col gap-4 rounded-2xl border bg-card p-5 sm:flex-row sm:items-center">
+      <div className="grid size-10 place-items-center rounded-xl bg-accent text-primary">
         {icon}
       </div>
       <div className="flex-1">
