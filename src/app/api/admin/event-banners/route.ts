@@ -186,6 +186,8 @@ export async function PATCH(request: NextRequest) {
     const scheduleAudit = auditCollection.doc();
     const updatedBanner = {
       ...input,
+      publishAt: input.publishAt ?? null,
+      expireAt: input.expireAt ?? null,
       is_public_banner: input.status === "PUBLISHED",
       updatedBy: actorId,
       updatedAt,

@@ -24,7 +24,12 @@ import {
 } from "@/lib/server/event-visibility";
 import { sanitizeEventOffers } from "@/lib/server/event-offers";
 import { sanitizeRegistration } from "@/lib/server/registration";
-import type { AttendanceEvent, CheckInMethod, EventStatus } from "@/types/attendance";
+import type {
+  AttendanceEvent,
+  CheckInMethod,
+  EventStatus,
+  EventVisibility,
+} from "@/types/attendance";
 
 const STATUSES: EventStatus[] = ["DRAFT", "SCHEDULED", "OPEN", "PAUSED", "CLOSED"];
 const MODES: CheckInMethod[] = ["QR_SCAN", "URL_SELF_CHECKIN", "MANUAL_ADMIN"];
@@ -257,7 +262,7 @@ export async function PATCH(request: NextRequest) {
     if (!current.exists) throw notFound("Event not found");
 
     let accessUpdate: {
-      visibility?: "public" | "members" | "private";
+      visibility?: EventVisibility;
       allowedUserIds?: string[];
     } = {};
     if (accessRequested) {

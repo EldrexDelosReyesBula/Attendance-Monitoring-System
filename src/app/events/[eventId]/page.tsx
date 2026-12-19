@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import { cookies } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 
@@ -8,7 +9,27 @@ import {
 } from "@/lib/server/oauth";
 import { isSafeEventId } from "@/lib/server/registration";
 
-export default async function EventDetailsPage({
+export default function EventDetailsPage({
+  params,
+}: {
+  params: Promise<{ eventId: string }>;
+}) {
+  return (
+    <Suspense
+      fallback={
+        <main className="mx-auto max-w-3xl px-4 py-16">
+          <p role="status" className="text-sm text-muted-foreground">
+            Loading event details…
+          </p>
+        </main>
+      }
+    >
+      <EventDetailsContent params={params} />
+    </Suspense>
+  );
+}
+
+async function EventDetailsContent({
   params,
 }: {
   params: Promise<{ eventId: string }>;
